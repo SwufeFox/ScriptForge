@@ -43,13 +43,11 @@
 
 ## 动态视觉与多层壁纸
 
-首页封面将海岸暮色场景拆分为 **4 个独立 WebP 透明/氛围图层**（`public/coast/`），结合 `container-type: size` 16:9 锁定舞台与 GPU 合成动效，在桌面端与移动端均保持精准景深对齐，并自动遵循 `prefers-reduced-motion: reduce`：
+<img width="1918" height="919" alt="image" src="https://github.com/user-attachments/assets/aaee41fa-30d6-4ae0-a7de-43e24000b70c" />
 
-<p align="center">
-  <img src="./docs/assets/wallpaper-layers.webp" width="100%" alt="首页四层动态壁纸拆分：海景底图、无缝海雾、红风衣人物主体、前景海风草丛" />
-</p>
+<img width="1920" height="917" alt="image" src="https://github.com/user-attachments/assets/f7b9dc16-b9d5-44e4-a0e0-567c73f823db" />
 
-> **四层结构（左上 → 右下）**：`bg.webp`（去人物无缝补全背景 + 灯塔扫掠光束与渔村微烁灯光）· `mist.webp`（水平无缝循环双层海雾，一前一后穿过人物）· `woman.webp`（红风衣人物主体，随海风微摆与 2.5D 鼠标阻尼视差）· `grass.webp`（前景海风芦苇草丛）+ 轻量 Canvas 海雾微粒。
+<img width="1913" height="913" alt="image" src="https://github.com/user-attachments/assets/692fe4c6-16d8-435a-840d-927597447ba3" />
 
 ---
 
