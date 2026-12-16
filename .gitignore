@@ -18,6 +18,8 @@ node_modules/
 dist/
 build/
 .next/
+.open-next/
+.wrangler/
 .nuxt/
 coverage/
 next-env.d.ts

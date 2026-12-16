@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "next dev --webpack",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:deploy": "opennextjs-cloudflare deploy",
+    "cf:preview": "opennextjs-cloudflare preview"
   },
   "dependencies": {
     "@appica/icons-react": "^1.0.0",
@@ -13,6 +16,7 @@
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@opennextjs/cloudflare": "^1.21.0",
     "@tailwindcss/postcss": "^4.3.5",
     "agent-loop-dsl": "github:mizorewww/agent-loop-dsl",
     "idb-keyval": "^6.3.0",
@@ -28,6 +32,7 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
-    "typescript": "~5.8.3"
+    "typescript": "~5.8.3",
+    "wrangler": "^4.173.1"
   }
 }

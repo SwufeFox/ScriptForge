@@ -11,6 +11,12 @@ const nextConfig: NextConfig = {
     "@earendil-works/pi-codemode",
     "@earendil-works/pi-coding-agent",
   ],
+  outputFileTracingExcludes: {
+    "*": [
+      "node_modules/quickjs-wasi/**",
+      "node_modules/@earendil-works/**",
+    ],
+  },
 };
 
 export default nextConfig;

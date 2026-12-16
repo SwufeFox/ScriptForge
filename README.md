@@ -1,29 +1,144 @@
-# ScriptForge
+<div align="center">
+  <img src="./public/scriptforge-badge.svg" height="58" alt="ScriptForge" />
 
-ScriptForge turns novels into editable screenplay drafts. Open a TXT or Markdown manuscript, paste text, or drop a file anywhere in the workspace. The reader indexes chapter headings and supports simplified and traditional Chinese search. For an unstructured manuscript the agent can inspect the text and split it with tools.
+  <h3>从小说到剧本 —— 面向长篇文本的流式 AI 剧本改编工作台</h3>
 
-## Local development
+  <p>
+    <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js" alt="Next.js 16" />
+    <img src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white" alt="React 19" />
+    <img src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+    <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
+    <img src="https://img.shields.io/badge/Cloudflare-Workers-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
+  </p>
 
-Use Node.js 20.9 or newer, npm and Git. Copy `.env.local.example` to `.env.local` and set `OPENAI_BASE_URL`, `OPENAI_MODEL` and `OPENAI_API_KEY` for a Responses API provider. Requests go to `${OPENAI_BASE_URL}/responses` on the server.
+  <p>
+    <a href="#核心特性">核心特性</a> ·
+    <a href="#动态视觉与多层壁纸">动态视觉</a> ·
+    <a href="#架构与数据流">架构设计</a> ·
+    <a href="#本地开发">本地开发</a> ·
+    <a href="#部署到-cloudflare-workers">Cloudflare 部署</a>
+  </p>
+</div>
 
-```sh
-npm install
-npm run dev
+<p align="center">
+  <img src="./docs/assets/home-preview.webp" width="100%" alt="ScriptForge 首页动态壁纸与工作区入口" />
+</p>
+
+**ScriptForge** 是一个将长篇小说转化为**可编辑、可溯源、结构化剧本初稿**的全栈工作台。打开 TXT / Markdown 原稿、粘贴文本，或将文件直接拖入画面任意位置，即可在同一工作区内完成原著阅读、智能问答、分章/全书流式改编、人物关系图谱核对以及 TOML 无损导入导出。
+
+---
+
+## 核心特性
+
+| 模块 | 能力说明 |
+| :--- | :--- |
+| **原著阅读与智能分章** | 自动识别清晰章节标题并规范化 Gutenberg / Markdown 文本，支持简繁体中文检索；对于无结构文本，Agent 可通过工具自主检索并切分章节。 |
+| **问答与编辑双模式 Agent** | 基于 [`agent-loop-dsl`](https://github.com/mizorewww/agent-loop-dsl) 与 **OpenAI Responses API** 驱动。**问答模式**只读检索原著；**编辑模式**支持场景、节拍、人物/地点实体、关系与自由属性修订，并在 `finish` 阶段自动校验引用与原文引证。 |
+| **分章流式起草与断点续编** | 服务端通过 SSE 实时推送场次标题、动作与对白；生成期间可随时切回原著浏览或中止（已落盘改动自动保留），续编会自动跳过已完成及显式延后章节，并支持定向重试 **待核对** 章节。 |
+| **原文溯源与关系图谱** | 场景与确认引文可直接回跳定位原文段落；未知的说话人、地点、时间与动机支持保留显式 `null`（未知态），避免模型强行编造；内置交互式人物关系图谱与直接编辑面板。 |
+| **历史追踪与离线持久化** | 顶部 **历史** 面板记录用户与助手的全部对话与字段级 Diff，支持一键撤销最近一次助手改动；浏览器端通过 **IndexedDB** 增量保存工作区快照，避免重复存储小说全文。 |
+| **JSON / TOML 无损交换** | 内部状态与工具调用采用 JSON，剧本导出与重新打开统一使用 **TOML**（支持 `null_encoding` / `@null` 往返无损序列化）；手动编辑非法文本时自动保留上一份有效文档并拦截导出。 |
+
+---
+
+## 动态视觉与多层壁纸
+
+首页封面将海岸暮色场景拆分为 **4 个独立 WebP 透明/氛围图层**（`public/coast/`），结合 `container-type: size` 16:9 锁定舞台与 GPU 合成动效，在桌面端与移动端均保持精准景深对齐，并自动遵循 `prefers-reduced-motion: reduce`：
+
+<p align="center">
+  <img src="./docs/assets/wallpaper-layers.webp" width="100%" alt="首页四层动态壁纸拆分：海景底图、无缝海雾、红风衣人物主体、前景海风草丛" />
+</p>
+
+> **四层结构（左上 → 右下）**：`bg.webp`（去人物无缝补全背景 + 灯塔扫掠光束与渔村微烁灯光）· `mist.webp`（水平无缝循环双层海雾，一前一后穿过人物）· `woman.webp`（红风衣人物主体，随海风微摆与 2.5D 鼠标阻尼视差）· `grass.webp`（前景海风芦苇草丛）+ 轻量 Canvas 海雾微粒。
+
+---
+
+## 架构与数据流
+
+```mermaid
+flowchart LR
+  subgraph Client["浏览器工作台 (Next.js App Router + React 19 + Appica UI)"]
+    Intake["首页动态壁纸 / 全屏拖入 TXT & MD"]
+    Reader["原著阅读器 & 简繁检索"]
+    Studio["分场剧本编辑器 & 关系图谱"]
+    Panel["底部 Agent 面板 & 历史 Diff"]
+    IDB[("IndexedDB 增量快照")]
+  end
+
+  subgraph Server["服务端路由 (POST /api/generate · SSE)"]
+    Loop["agent-loop-dsl 会话循环"]
+    Tools["阅读 / 检索 / 分章 / 场景 / 图谱工具"]
+    Check["引文核验 & 引用校验"]
+  end
+
+  LLM["Responses API 兼容端点<br/>POST {OPENAI_BASE_URL}/responses"]
+
+  Intake --> Reader --> Panel
+  Panel -->|"SSE 请求 / 中断信号"| Loop
+  Loop <--> Tools
+  Loop --> Check
+  Loop <-->|"Responses API"| LLM
+  Loop -->|"增量场景与流式预览事件"| Studio
+  Studio <--> IDB
 ```
 
-Open [localhost:3000](http://localhost:3000). The two optional settings are `AGENT_FUEL` (default 200) and `AGENT_CONTEXT_WINDOW` (default 120000).
+更多格式规范与开发约定请查阅：
+- 剧本交换格式规范：[docs/screenplay-schema.md](docs/screenplay-schema.md)
+- 仓库架构与代码约定：[AGENTS.md](AGENTS.md)
 
-## Working with a manuscript
+---
 
-- Drop a file anywhere, paste a manuscript, or type and press Enter. Shift + Enter inserts a line break. Use **打开文件** to choose a file.
-- Ask a question or request an edit in the bottom input. Select text and use **交给助手** or Ctrl / Command + K to specify a passage, scene, beat, entity, relationship or property.
-- Open **历史** in the top bar to search conversations and changes by you and the assistant. Expand a change to compare values. The conversation contains links to scenes and an undo action for the last assistant edit until the next manual change. The assistant can look up past requests and edits in this workspace.
-- Request a chapter or the whole book in the input or use **更多**. Titles, action and dialogue appear as the assistant writes. Scroll up to pause following and return to the bottom to resume. The preview respects reduced motion settings.
-- Use **返回工作区** to browse the manuscript during generation and **查看起草** to follow again. Stopping keeps completed writes and discards unfinished previews. Continue unfinished chapters or explicitly retry a chapter marked **待核对**.
-- Follow scene references to the source. Confirmed quotations link to their passage. Unknown speakers, locations, times, motivations and properties can stay unknown.
-- Edit scenes, entities and relations directly or switch to the text view. Export and reopen a TOML screenplay. The original novel remains local to the workspace and can be reattached to a reopened script.
-- IndexedDB saves the current workspace in this browser. Export before replacing a project or clearing browser storage.
+## 本地开发
 
-## Architecture
+环境要求：**Node.js ≥ 20.9**、**npm**、**Git**。
 
-Next.js serves the React workspace and `POST /api/generate`. The server runs [agent-loop-dsl](https://github.com/mizorewww/agent-loop-dsl) with reading, search, chapter, scene and graph tools. The client receives incremental updates over SSE. JSON carries model and project data internally. See the [screenplay schema](docs/screenplay-schema.md) for the interchange format and [repository guidelines](AGENTS.md) for development and QA.
+1. 安装依赖并配置环境变量：
+   ```bash
+   cp .env.local.example .env.local
+   npm install
+   ```
+
+2. 在 `.env.local` 中填入支持 **OpenAI Responses API** 的服务商参数（服务端请求地址为 `${OPENAI_BASE_URL}/responses`）：
+
+   | 环境变量 | 必填 | 默认值 | 说明 |
+   | :--- | :---: | :--- | :--- |
+   | `OPENAI_BASE_URL` | 是 | — | Responses API 基础地址（无需末尾 `/responses`） |
+   | `OPENAI_MODEL` | 是 | — | 模型名称 |
+   | `OPENAI_API_KEY` | 是 | — | API 密钥 |
+   | `AGENT_FUEL` | 否 | `200` | 单轮 Agent 最大工具/推理预算 |
+   | `AGENT_CONTEXT_WINDOW` | 否 | `120000` | 上下文窗口大小（用于自动截断压缩） |
+
+3. 启动开发服务器并访问 [http://localhost:3000](http://localhost:3000)：
+   ```bash
+   npm run dev
+   ```
+
+---
+
+## 部署到 Cloudflare Workers
+
+本项目已内置 [`@opennextjs/cloudflare`](https://opennext.js.org/cloudflare) 适配配置（[open-next.config.ts](open-next.config.ts) 与 [wrangler.jsonc](wrangler.jsonc)），支持直接在 Cloudflare Dashboard 连接 GitHub 仓库自动构建部署：
+
+1. 进入 **Cloudflare Dashboard → Workers & Pages → Create → Workers → Connect to Git**，选择本仓库。
+2. 按下表填写构建参数：
+
+   | 配置项 | 填写值 |
+   | :--- | :--- |
+   | **Build command** | `npm run cf:build` |
+   | **Deploy command** | `npx wrangler deploy` |
+   | **Root directory** | `/`（留空即可） |
+
+3. 在 **Build Variables** 与 **Runtime Variables / Secrets** 中配置环境变量：
+   - **Build variable**：`NODE_VERSION` = `22`
+   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`（推荐设为 Secret）；按需配置 `AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
+
+> **提示**：Workers 免费版对单个 Worker 压缩体积（3 MB）与单次请求 `fetch` 子请求数（50 次）有限制。若需要频繁执行长篇全书多轮改编，建议使用 **Workers Paid** 套餐或以 Node.js 容器/VPS 部署（前面挂载 Cloudflare 代理即可原生透传 SSE）。
+
+### 常用命令
+
+```bash
+npm run dev          # 本地开发（http://localhost:3000）
+npm run build        # Next.js 生产构建 + TypeScript 严格检查
+npm run cf:build     # 使用 OpenNext 构建 Cloudflare Workers 产物（.open-next/）
+npm run cf:deploy    # 构建并部署到 Cloudflare Workers
+```
