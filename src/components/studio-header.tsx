@@ -1,5 +1,6 @@
 "use client";
 
+import type { RefObject } from "react";
 import { Button } from "@appica/ui-react/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
 import { useTheme } from "@appica/ui-react/hooks/use-theme";
@@ -23,6 +24,8 @@ interface StudioHeaderProps {
   onSettings: () => void;
   onSource: () => void;
   historyOpen: boolean;
+  historyPanelId: string;
+  historyButtonRef?: RefObject<HTMLButtonElement | null>;
   onHistory: () => void;
   onChapter?: () => void;
   onBook?: () => void;
@@ -31,7 +34,7 @@ interface StudioHeaderProps {
 }
 
 export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
-  historyOpen, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
+  historyOpen, historyPanelId, historyButtonRef, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
   return <header className="studio-bar">
@@ -55,9 +58,9 @@ export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal,
       </Tabs>
     </div>}
     <div className="studio-actions">
-      {saved === "failed" && <span role="alert" className="text-xs text-error">未保存</span>}
+      {saved === "failed" && <span role="alert" className="text-xs text-error-emphasis">未保存</span>}
       {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
-      {title && <Button aria-label="对话与改动" title="对话与改动" aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
+      {title && <Button ref={historyButtonRef} aria-label="历史对话与改动" title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
       <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
       {hasScript && <Button aria-label="导出" title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
       <DropdownMenu>
