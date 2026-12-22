@@ -59,10 +59,18 @@
 [data-view=intake] .open-file:hover { background: oklch(.22 .03 238 / .55); }
 .studio-shell[data-view=intake] .workbench { position: static; }
 [data-view=intake] .agent-dock { margin-top: auto; }
-[data-view=intake] .agent-composer { background: oklch(.22 .048 223 / .56); border-color: oklch(1 0 0 / .37); backdrop-filter: blur(20px); box-shadow: 0 .5rem 2rem oklch(.1 .02 235 / .26); }
+[data-view=intake] .agent-composer { --background: transparent; --background-subtle: oklch(1 0 0 / .08); --background-muted: oklch(1 0 0 / .16); --foreground: var(--screen); --foreground-emphasis: var(--screen); --foreground-intense: var(--screen); --foreground-muted: oklch(1 0 0 / .84); background: oklch(.22 .048 223 / .56); border-color: oklch(1 0 0 / .37); backdrop-filter: blur(20px); box-shadow: 0 .5rem 2rem oklch(.1 .02 235 / .26); }
 [data-view=intake] .agent-composer:focus-within { border-color: var(--screen); }
 [data-view=intake] .agent-composer textarea { color: var(--screen); caret-color: currentColor; }
 [data-view=intake] .agent-composer textarea::placeholder { color: oklch(1 0 0 / .84); }
+[data-view=intake] .intake-submit { background: var(--screen); color: var(--ink); }
+[data-view=intake] .intake-submit:hover:not(:disabled) { background: oklch(1 0 0 / .9); }
+[data-view=intake] .intake-submit:disabled { background: oklch(1 0 0 / .24); color: oklch(1 0 0 / .72); }
+[data-view=intake] .intake-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; margin-top: .5rem; padding-top: .45rem; border-top: 1px solid oklch(1 0 0 / .16); }
+[data-view=intake] .intake-hint { margin: 0; font-size: .75rem; line-height: 1.5; color: oklch(1 0 0 / .84); }
+[data-view=intake] .intake-motion-toggle { color: var(--screen); border: 1px solid oklch(1 0 0 / .24); border-radius: var(--radius-full); background: oklch(.22 .03 238 / .34); }
+[data-view=intake] .intake-motion-toggle:hover:not(:disabled) { background: oklch(.22 .03 238 / .6); }
+[data-view=intake] .intake-motion-toggle:disabled { color: oklch(1 0 0 / .76); border-color: oklch(1 0 0 / .18); opacity: .85; }
 .drop-cover { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 1.3rem; color: var(--screen); font-size: 1.45rem; font-family: var(--book); background: oklch(.2 .032 225 / .7); backdrop-filter: blur(12px); pointer-events: none; }
 
 .studio-shell { height: 100dvh; overflow: clip; display: flex; flex-direction: column; background: var(--studio); }
@@ -236,6 +244,7 @@
   .cinema-mist-track-fast { animation: cinema-mist-scroll 34s linear infinite; }
   .cinema-woman-anchor { animation: cinema-woman-breeze 7.6s ease-in-out infinite; }
   .cinema-grass-img { animation: cinema-grass-gust 6.2s ease-in-out infinite; }
+  .cinema-art[data-motion-paused="true"] :is(.cinema-stage, .cinema-bg-drift, .cinema-sky-glow, .cinema-lighthouse-beam, .cinema-lighthouse-halo, .cinema-lighthouse-core, .cinema-harbor-light, .cinema-mist-track-slow, .cinema-mist-track-fast, .cinema-woman-anchor, .cinema-grass-img) { animation-play-state: paused; }
   @keyframes feed-up { from { margin-block-start: -1.5rem; opacity: 0; } to { margin-block-start: 0; opacity: 1; } }
   @keyframes pan-line { to { transform: translateX(min(0px, max(-100rem, calc(60cqw - 100%)))); } }
   @keyframes typing-caret { 50% { opacity: .15; } }
