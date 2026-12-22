@@ -236,25 +236,29 @@ export function ScriptStudio({
                       </span>
                     </button>
 
-                    <div className="flex shrink-0 flex-col opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                      <button
+                    <div className="flex shrink-0 items-center self-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                      <Button
                         aria-label="上移场次"
-                        className="rounded p-0.5 text-foreground-muted hover:bg-background-muted hover:text-foreground disabled:opacity-30"
+                        className="text-foreground-muted hover:text-foreground"
                         disabled={index === 0}
                         onClick={() => moveScene(index, -1)}
+                        size="icon-sm"
                         type="button"
+                        variant="ghost"
                       >
-                        <ArrowUp className="size-3" />
-                      </button>
-                      <button
+                        <ArrowUp />
+                      </Button>
+                      <Button
                         aria-label="下移场次"
-                        className="rounded p-0.5 text-foreground-muted hover:bg-background-muted hover:text-foreground disabled:opacity-30"
+                        className="text-foreground-muted hover:text-foreground"
                         disabled={index === screenplay.scenes.length - 1}
                         onClick={() => moveScene(index, 1)}
+                        size="icon-sm"
                         type="button"
+                        variant="ghost"
                       >
-                        <ArrowDown className="size-3" />
-                      </button>
+                        <ArrowDown />
+                      </Button>
                     </div>
                   </div>
                 );
