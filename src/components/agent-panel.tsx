@@ -34,9 +34,8 @@ interface AgentPanelProps {
   undo: () => void;
   stop: () => void;
   inspect: (id: string) => void;
-  submit: (request: AgentRequest) => void;
-  prompt: string;
-  onPrompt: (value: string) => void;
+  submit: (request: AgentRequest) => boolean;
+  resetKey: number;
 }
 
 function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "status" | "stream" | "live" | "pinned">) {
@@ -88,7 +87,7 @@ function Changes({ revision, searching }: { revision: Revision; searching: boole
   </Collapsible>;
 }
 
-function History({ conversation, revisions, doc, live, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps) {
+function History({ conversation, revisions, doc, live, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps & { onPrompt: (value: string) => void }) {
   const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
   const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
   const [query, setQuery] = useState("");
@@ -147,11 +146,16 @@ function History({ conversation, revisions, doc, live, status, setOpen, undoTurn
 }
 
 export function AgentPanel(props: AgentPanelProps) {
-  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, prompt, onPrompt } = props;
+  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, resetKey } = props;
+  const [prompt, setPrompt] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const running = Boolean(status);
   const latest = conversation.at(-1);
   const wasRunning = useRef(false);
+  useEffect(() => {
+    if (!resetKey) return;
+    setPrompt("");
+  }, [resetKey]);
   useEffect(() => {
     if (!focusRequest) return;
     setOpen(false);
@@ -164,7 +168,7 @@ export function AgentPanel(props: AgentPanelProps) {
   return <footer className="agent-dock" aria-label="编剧助手" data-running={running || undefined}
     onKeyDown={event => { if (event.key === "Escape") { if (open) setOpen(false); else unpin(); } }}>
     <div className="agent-column">
-      {open && <History {...props} />}
+      {open && <History {...props} onPrompt={setPrompt} />}
       {running && !open && <Activity status={status} stream={stream} live={live} pinned={pinned} />}
       {pinned && !running && <div className="agent-anchor" data-pinned>
         <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
@@ -175,11 +179,12 @@ export function AgentPanel(props: AgentPanelProps) {
         <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
           <form className="agent-composer" onSubmit={event => {
             event.preventDefault();
-            if (!running && prompt.trim()) submit({ kind: "auto", instruction: prompt.trim() });
+            const instruction = prompt.trim();
+            if (!running && instruction && submit({ kind: "auto", instruction })) setPrompt("");
           }}>
             <div className="flex items-end gap-1">
               <Textarea aria-label="发给编剧助手" ref={box} className="field-sizing-content min-w-0 flex-1" name="prompt" rows={1} value={prompt}
-                autoComplete="off" onChange={event => onPrompt(event.target.value)}
+                autoComplete="off" onChange={event => setPrompt(event.target.value)}
                 placeholder={running ? "可以先写下下一条要求…" : pinned ? "这里想怎么改？" : "提问、改编，或选中文字交给助手…"}
                 onKeyDown={event => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
@@ -86,7 +86,7 @@ function chapterText(line: string, term: string) {
   return <>{line.slice(0, a)}<mark>{line.slice(a, b + 1)}</mark>{line.slice(b + 1)}</>;
 }
 
-export function BookReader({ book, title, author, index, onIndex, covered, reviews, quote }: BookReaderProps) {
+export const BookReader = memo(function BookReader({ book, title, author, index, onIndex, covered, reviews, quote }: BookReaderProps) {
   const [drawer, setDrawer] = useState(false);
   const [query, setQuery] = useState(quote);
   const [font, setFont] = useState(18);
@@ -157,4 +157,4 @@ export function BookReader({ book, title, author, index, onIndex, covered, revie
       </div>
     </div>
   </div>;
-}
+});

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Textarea } from "@appica/ui-react/textarea";
 import type { ScreenplayDocument } from "../types/screenplay";
@@ -29,7 +29,7 @@ interface ResultPanelProps {
   onGraph: (target?: AgentTarget) => void;
 }
 
-export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
   function chooseEntity(id: string | null) {
@@ -58,4 +58,4 @@ export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, te
       <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
     </div>}
   </div>;
-}
+});

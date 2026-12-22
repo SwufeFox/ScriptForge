@@ -41,7 +41,7 @@ export function Workspace() {
   const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
   const [error, setError] = useState("");
   const [textError, setTextError] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [promptReset, setPromptReset] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quote, setQuote] = useState("");
   const [pin, setPin] = useState<AgentTarget>();
@@ -54,10 +54,11 @@ export function Workspace() {
   const [dragging, setDragging] = useState(false);
   const lastSaved = useRef<Snapshot | null>(null);
   const files = useRef<HTMLInputElement>(null);
-  const { run, status, touched, reading, stream, live, stop } = useAgent(setData, id => {
+  const showScene = useCallback((id: string) => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
-  });
+  }, []);
+  const { run, status, touched, reading, stream, live, stop } = useAgent(setData, showScene);
   const running = Boolean(status);
   const writing = running && conversation.at(-1)?.mode !== "ask";
   const manuscript = useMemo(() => parseManuscript(draft.rawText), [draft.rawText]);
@@ -75,10 +76,24 @@ export function Workspace() {
   const unprocessed = book.chapters.filter(c => !covered.has(c.index) && !reviews.has(c.index)).length;
   const linked = view === "source" && script?.scenes.find(s => s.source_chapters.includes(chapter));
   const selected = script?.scenes.find(s => s.id === scene) ?? script?.scenes[0];
-  const context: AgentTarget = view === "source" ? { kind: "source", label: book.chapters[chapter - 1]?.title ?? title }
-    : view === "script" && selected ? { kind: "scene", id: selected.id, label: `场景 · ${selected.title}` }
-    : view === "graph" ? graph ?? { kind: "project", label: "关系图谱" } : { kind: "text", label: "整份剧本" };
+  const sourceLabel = book.chapters[chapter - 1]?.title ?? title;
+  const selectedId = selected?.id;
+  const selectedTitle = selected?.title;
+  const context = useMemo<AgentTarget>(() => (
+    view === "source" ? { kind: "source", label: sourceLabel }
+      : view === "script" && selectedId !== undefined ? { kind: "scene", id: selectedId, label: `场景 · ${selectedTitle ?? ""}` }
+      : view === "graph" ? graph ?? { kind: "project", label: "关系图谱" }
+      : { kind: "text", label: "整份剧本" }
+  ), [view, sourceLabel, selectedId, selectedTitle, graph]);
   const target = pin ?? context;
+  const direction = useMemo(
+    () => ({ aim, target, running, reading, live }),
+    [aim, target, running, reading, live],
+  );
+  const text = useMemo(
+    () => (view === "text" && script ? rawEdit ?? screenplayToToml(script) : ""),
+    [view, rawEdit, script],
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -112,7 +127,7 @@ export function Workspace() {
     return () => { active = false; window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
   }, [data, ready, running]);
 
-  function navigate(next: StudioTab) {
+  const navigate = useCallback((next: StudioTab) => {
     live.follow(false);
     if (textError && next !== "text") { setError("请先修正剧本文本中的错误，或恢复初稿。"); return; }
     setError("");
@@ -121,13 +136,13 @@ export function Workspace() {
     if (next !== "graph") setGraph(undefined);
     setView(next);
     setData(prev => ({ ...prev, reading: next === "source" }));
-  }
+  }, [live, textError]);
 
   const replace = useCallback((next: Snapshot) => {
     setData(next);
     setError("");
     setTextError("");
-    setPrompt("");
+    setPromptReset(value => value + 1);
     setPin(undefined);
     setGraph(undefined);
     setQuote("");
@@ -196,10 +211,10 @@ export function Workspace() {
     };
   }, [importFiles]);
 
-  function edit(title: string, patch: Partial<Snapshot>) {
+  const edit = useCallback((title: string, patch: Partial<Snapshot>) => {
     const time = Date.now();
     setData(prev => recordChange(prev, { ...prev, ...patch, undo: null }, { author: "user", title, time }));
-  }
+  }, []);
 
   function changeDraft(next: WorkspaceFormValues) {
     setDialog(null);
@@ -228,9 +243,9 @@ export function Workspace() {
     edit(changed ? "编辑原文" : "修改改编设定", { draft: next, document, chapter: Math.min(chapter, nextBook.chapters.length) || 1, rawEdit: null });
   }
 
-  function submit(request: AgentRequest) {
-    if (running) return;
-    if (textError) { setError("请先修正剧本文本中的错误。"); return; }
+  const submit = useCallback((request: AgentRequest): boolean => {
+    if (running) return false;
+    if (textError) { setError("请先修正剧本文本中的错误。"); return false; }
     const payload = mapDraftToGenerateRequest(draft, book);
     if (view === "source" && request.kind === "adapt") void import("./result-panel");
     const whole = request.kind === "adapt" && !request.chapter;
@@ -242,25 +257,25 @@ export function Workspace() {
     };
     setHistoryOpen(false);
     setError("");
-    if (request.kind !== "adapt") setPrompt("");
     const scope = request.kind === "adapt" ? whole ? title : context.label : target.label;
     void run(data, payload, request, scope).then(done => { if (done) setPin(undefined); });
-  }
+    return true;
+  }, [running, textError, draft, book, view, chapter, target, conversation, data, title, context.label, run]);
 
-  function inspect(id?: string) {
+  const inspect = useCallback((id?: string) => {
     if (textError) { setError("请先修正剧本文本中的错误。"); return; }
     navigate("script");
     if (id) setData(prev => ({ ...prev, scene: id }));
-  }
+  }, [textError, navigate]);
 
-  function readChapter(index: number, quote = "") {
+  const readChapter = useCallback((index: number, quote = "") => {
     if (textError) { setError("请先修正剧本文本中的错误。"); return; }
     navigate("source");
     setQuote(quote);
     setData(prev => ({ ...prev, chapter: book.chapters[index - 1] ? index : 1 }));
-  }
+  }, [textError, navigate, book.chapters]);
 
-  function undo() {
+  const undo = useCallback(() => {
     const before = data.undo;
     if (!before || running) return;
     const { document, original, rawEdit, turn } = before;
@@ -273,9 +288,9 @@ export function Workspace() {
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     });
     setHistoryOpen(false);
-  }
+  }, [data.undo, running, view, edit, draft, scene, conversation]);
 
-  function updateText(value: string) {
+  const updateText = useCallback((value: string) => {
     setPin(undefined);
     try {
       const next = tomlToScreenplay(value);
@@ -285,9 +300,9 @@ export function Workspace() {
       edit("编辑剧本文本", { rawEdit: value });
       setTextError(getErrorMessage(e));
     }
-  }
+  }, [edit, draft.rawText]);
 
-  function changeScript(document: ScreenplayDocument) {
+  const changeScript = useCallback((document: ScreenplayDocument) => {
     if (writing) { setError("助手正在写入剧本。请先停止任务再手动修改。"); return; }
     setPin(undefined);
     if (reviews.size) {
@@ -299,33 +314,73 @@ export function Workspace() {
       }) } };
     }
     edit(view === "graph" ? "编辑关系图谱" : "编辑场景", { document, rawEdit: null });
-  }
+  }, [writing, reviews, edit, view]);
 
-  function exportScript() {
+  const exportScript = useCallback(() => {
     if (textError) { setError("请先修正剧本文本中的错误。"); return; }
     if (script) downloadTextFile(`${script.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`, rawEdit ?? screenplayToToml(script));
-  }
+  }, [textError, script, rawEdit]);
+
+  const unpin = useCallback(() => setPin(undefined), []);
+  const open = useCallback(() => files.current?.click(), []);
+  const handleNew = useCallback(() => {
+    setConfirm({ label: "清空当前作品并新建", run: () => replace({ ...initial }) });
+  }, [replace]);
+  const handleHistory = useCallback(() => setHistoryOpen(value => !value), []);
+  const canAdaptChapter = hasSource && book.indexed && view === "source" && !linked && (book.chapters.length > 1 || reviews.has(chapter));
+  const handleAdaptChapter = useMemo(
+    () => (canAdaptChapter ? () => { submit({ kind: "adapt", chapter }); } : undefined),
+    [canAdaptChapter, submit, chapter],
+  );
+  const canAdaptBook = hasSource && unprocessed > 0;
+  const handleAdaptBook = useMemo(
+    () => (canAdaptBook ? () => { submit({ kind: "adapt" }); } : undefined),
+    [canAdaptBook, submit],
+  );
+  const linkedId = linked ? linked.id : undefined;
+  const handleLinked = useMemo(
+    () => (linkedId ? () => inspect(linkedId) : undefined),
+    [linkedId, inspect],
+  );
+  const handleReset = useCallback(() => {
+    if (original) setConfirm({ label: "恢复初稿", run: () => {
+      edit("恢复初稿", { draft: draftFromScript(original, draft.rawText), document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
+      setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
+    } });
+  }, [original, edit, draft.rawText]);
+  const handleSettings = useCallback(() => setDialog("settings"), []);
+  const handleSource = useCallback(() => setDialog("source"), []);
+  const handleChapterIndex = useCallback((nextChapter: number) => {
+    live.follow(false);
+    setPin(undefined);
+    setData(prev => ({ ...prev, chapter: nextChapter }));
+  }, [live]);
+  const handleGraph = useCallback((next?: AgentTarget) => {
+    setPin(undefined);
+    setGraph(next);
+  }, []);
+  const handleSelectScene = useCallback((nextScene: string | null) => {
+    live.follow(false);
+    setPin(undefined);
+    setData(prev => ({ ...prev, scene: nextScene }));
+  }, [live]);
 
   const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
-    scope={target.label} pinned={pin} unpin={() => setPin(undefined)} focusRequest={focusRequest}
-    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} prompt={prompt} onPrompt={setPrompt}
+    scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
+    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} resetKey={promptReset}
     undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />;
-  const open = () => files.current?.click();
-  return <DirectionContext.Provider value={{ aim, target, running, reading, live }}>
+  return <DirectionContext.Provider value={direction}>
     <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
       saved={saved} running={running} onTab={navigate} onExport={exportScript} onOpen={open}
-      onNew={() => setConfirm({ label: "清空当前作品并新建", run: () => replace({ ...initial }) })}
-      historyOpen={historyOpen} onHistory={() => setHistoryOpen(value => !value)}
-      onChapter={hasSource && book.indexed && view === "source" && !linked && (book.chapters.length > 1 || reviews.has(chapter)) ? () => submit({ kind: "adapt", chapter }) : undefined}
-      onBook={hasSource && unprocessed > 0 ? () => submit({ kind: "adapt" }) : undefined}
-      onLinked={linked ? () => inspect(linked.id) : undefined} resuming={!!(covered.size || reviews.size)}
-      onReset={() => { if (original) setConfirm({ label: "恢复初稿", run: () => {
-        edit("恢复初稿", { draft: draftFromScript(original, draft.rawText), document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
-        setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
-      } }); }}
-      onSettings={() => setDialog("settings")} onSource={() => setDialog("source")} />
+      onNew={handleNew}
+      historyOpen={historyOpen} onHistory={handleHistory}
+      onChapter={handleAdaptChapter}
+      onBook={handleAdaptBook}
+      onLinked={handleLinked} resuming={!!(covered.size || reviews.size)}
+      onReset={handleReset}
+      onSettings={handleSettings} onSource={handleSource} />
     {error && <div className="flex items-center justify-center gap-3 bg-error-subtle px-4 py-2 text-sm text-error-emphasis" role="alert">{error}<Button aria-label="关闭提示" size="icon-sm" onClick={() => setError("")} variant="ghost"><X /></Button></div>}
     <div className="workbench">
       <LiveStage live={live} chapters={book.chapters}>
@@ -338,10 +393,10 @@ export function Workspace() {
             navigate("source");
           }} />
         : view === "source" && hasSource ? <BookReader book={book} title={title} author={draft.author || book.author} index={chapter} quote={quote}
-          reviews={reviews} covered={covered} onIndex={chapter => { live.follow(false); setPin(undefined); setData(prev => ({ ...prev, chapter })); }} />
+          reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
-          onGraph={next => { setPin(undefined); setGraph(next); }} onSelect={scene => { live.follow(false); setPin(undefined); setData(prev => ({ ...prev, scene })); }} onReadChapter={hasSource ? readChapter : undefined}
-          text={view === "text" ? rawEdit ?? screenplayToToml(script) : ""} textError={textError} onText={updateText} writing={writing} touched={touched} onChange={changeScript} />}
+          onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
+          text={text} textError={textError} onText={updateText} writing={writing} touched={touched} onChange={changeScript} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && panel}

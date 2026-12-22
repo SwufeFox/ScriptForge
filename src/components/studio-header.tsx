@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { Button } from "@appica/ui-react/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
 import { useTheme } from "@appica/ui-react/hooks/use-theme";
@@ -30,7 +31,7 @@ interface StudioHeaderProps {
   resuming: boolean;
 }
 
-export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
+export const StudioHeader = memo(function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
   historyOpen, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
@@ -77,4 +78,4 @@ export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal,
       </DropdownMenu>
     </div>
   </header>;
-}
+});

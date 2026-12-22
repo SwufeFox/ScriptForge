@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
 import { streamScreenplay } from "../../lib/http";
 import type { AgentStreamEvent, GenerateRequest, TouchedTarget } from "../../types/api";
@@ -56,7 +56,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
   // Retire the live surface in the same paint as the selected, committed scene.
   useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
-  async function run(data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) {
+  const run = useCallback(async (data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) => {
     if (controller.current) return;
     const ctrl = new AbortController();
     controller.current = ctrl;
@@ -249,6 +249,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       setStream([]);
       setTouched(undefined);
     }
-  }
-  return { run, status, touched, reading, stream, live, stop: () => controller.current?.abort() };
+  }, [setData, showScene, live]);
+  const stop = useCallback(() => { controller.current?.abort(); }, []);
+  return { run, status, touched, reading, stream, live, stop };
 }
