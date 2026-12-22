@@ -43,6 +43,7 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
+import { SelectableRowButton, StatusRegion, ToggleChip } from "./a11y-primitives";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
@@ -468,18 +469,18 @@ export function StoryGraph({
           </ToggleGroup>
           {entityTypes.length > 0 ? (
             <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 *:shrink-0">
-              <Chip
+              <ToggleChip
                 onClick={() => setTypeFilters([])}
+                pressed={typeFilters.length === 0}
                 size="sm"
-                variant={typeFilters.length === 0 ? "primary" : "outline"}
               >
                 全部
-              </Chip>
+              </ToggleChip>
               {entityTypes.map((type) => {
                 const style = getEntityTypeStyle(type, entityTypes);
                 const active = typeFilters.includes(type);
                 return (
-                  <Chip
+                  <ToggleChip
                     key={type}
                     onClick={() =>
                       setTypeFilters((cur) =>
@@ -488,12 +489,12 @@ export function StoryGraph({
                           : [...cur, type],
                       )
                     }
+                    pressed={active}
                     size="sm"
-                    variant={active ? "primary" : "outline"}
                   >
-                    <span className={`size-1.5 rounded-full ${style.dotClass}`} />
+                    <span aria-hidden="true" className={`size-1.5 rounded-full ${style.dotClass}`} />
                     {type}
-                  </Chip>
+                  </ToggleChip>
                 );
               })}
             </div>
@@ -540,16 +541,18 @@ export function StoryGraph({
         </div>
       </div>
 
-      {connectFromId ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
-          <span>
-            正在从 <strong>{getEntityLabel(screenplay.entities, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
-          </span>
-          <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
-            取消
-          </Button>
-        </div>
-      ) : null}
+      <StatusRegion className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
+        {connectFromId ? (
+          <>
+            <span>
+              正在从 <strong>{getEntityLabel(screenplay.entities, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
+            </span>
+            <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
+              取消
+            </Button>
+          </>
+        ) : null}
+      </StatusRegion>
 
       {/* Main split: Graph/List + Inspector */}
       <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-3">
@@ -810,19 +813,16 @@ export function StoryGraph({
                   const active = selectedEntityId === entity.id;
                   const propCount = Object.keys(entity.properties ?? {}).length;
                   return (
-                    <button
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
-                        active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
-                      }`}
+                    <SelectableRowButton
                       key={entity.id}
                       onClick={() => {
                         onSelectRelation(null);
                         onSelectEntity(entity.id);
                       }}
-                      type="button"
+                      selected={active}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
-                        <span className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
+                        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-medium text-foreground-intense">
                             {entity.name || entity.id}
@@ -835,7 +835,7 @@ export function StoryGraph({
                       <span className="shrink-0 font-mono text-xs text-foreground-muted">
                         {propCount} 属性
                       </span>
-                    </button>
+                    </SelectableRowButton>
                   );
                 })}
               </div>
@@ -849,16 +849,14 @@ export function StoryGraph({
                   visibleRelations.map((rel) => {
                     const active = selectedRelationId === rel.id;
                     return (
-                      <button
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                          active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
-                        }`}
+                      <SelectableRowButton
+                        className="text-xs"
                         key={rel.id}
                         onClick={() => {
                           onSelectEntity(null);
                           onSelectRelation(rel.id);
                         }}
-                        type="button"
+                        selected={active}
                       >
                         <span className="truncate font-medium text-foreground">
                           {getEntityLabel(screenplay.entities, rel.from)}
@@ -869,7 +867,7 @@ export function StoryGraph({
                         <span className="truncate font-medium text-foreground">
                           {getEntityLabel(screenplay.entities, rel.to)}
                         </span>
-                      </button>
+                      </SelectableRowButton>
                     );
                   })
                 )}

@@ -7,6 +7,7 @@ import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
 import { Loader } from "@appica/ui-react/loader";
 import { DirectEdit, useDirection } from "./direct-edit";
+import { StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
 import { ArrowRight, Check, ChevronLeft, ChevronRight, List, Search, TextSize, X } from "@appica/icons-react";
 import { Converter } from "opencc-js/t2cn";
@@ -48,7 +49,7 @@ function Directory({ chapters, index, onPick, covered, reviews, query, onQuery }
   return <nav className="directory" aria-label="章节目录">
     <div className="flex items-baseline justify-between px-2">
       <h2 className="font-semibold text-foreground-intense">目录</h2>
-      <span className="text-xs tabular-nums text-foreground-muted">{searching ? `找到 ${visible.length} 篇` : `共 ${chapters.length} 篇`}</span>
+      <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searching ? `找到 ${visible.length} 篇` : `共 ${chapters.length} 篇`}</StatusRegion>
     </div>
     <Input aria-label="搜索回目或正文" className="book-search" inputSize="sm" value={query} onChange={event => onQuery(event.target.value)}
       startSlot={<Search />} endSlot={query ? <Button size="icon-sm" variant="ghost" aria-label="清除搜索" onClick={() => onQuery("")}><X /></Button> : undefined}
@@ -63,13 +64,13 @@ function Directory({ chapters, index, onPick, covered, reviews, query, onQuery }
           <span className="flex items-center justify-between gap-2">
             {number && <span className="chapter-label">{number}</span>}
             {reading.has(chapter.index) ? <Loader variant="dots" aria-label="正在查阅" currentColor className="ms-auto text-xl" />
-              : covered.has(chapter.index) && <Check className="ms-auto size-3.5 text-success-emphasis" aria-label="已有剧本" />}
+              : covered.has(chapter.index) && <StatusIcon icon={Check} label="已有剧本" className="ms-auto" iconClassName="size-3.5 text-success-emphasis" />}
             {reviews.has(chapter.index) && <span className="ms-auto text-xs text-warning-emphasis">待核对</span>}
           </span>
           <span className="line-clamp-2">{name}</span>
         </button>;
       })}
-      {!visible.length && <p className="p-4 text-sm text-foreground-muted">未找到相符的文字</p>}
+      <StatusRegion as="p" className="p-4 text-sm text-foreground-muted">{!visible.length ? "未找到相符的文字" : null}</StatusRegion>
     </div>
   </nav>;
 }
