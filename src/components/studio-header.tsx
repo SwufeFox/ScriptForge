@@ -58,7 +58,7 @@ export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal,
       </Tabs>
     </div>}
     <div className="studio-actions">
-      {saved === "failed" && <span role="alert" className="text-xs text-error">未保存</span>}
+      {saved === "failed" && <span role="alert" className="text-xs text-error-emphasis">未保存</span>}
       {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
       {title && <Button ref={historyButtonRef} aria-label="历史对话与改动" title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
       <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
