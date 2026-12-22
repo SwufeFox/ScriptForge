@@ -213,10 +213,14 @@
 [data-working] { box-shadow: inset 0 0 0 1px color-mix(in oklch,var(--chart-4) 45%,transparent); }
 .chapter-entry[data-working], [data-beat][data-working] { color: var(--foreground-intense); background-image: linear-gradient(110deg,transparent 25%,color-mix(in oklch,var(--chart-4) 13%,transparent) 50%, transparent 75%); background-size: 220% 100%; }
 @media (hover: none) {
-  [data-beat] { padding-inline-end: 2rem; }
+  [data-beat] { padding-inline-end: 4rem; }
   .beat-actions:not(.is-editing) { top: 0; opacity: 1; pointer-events: auto; border: 0; box-shadow: none; background: transparent; }
-  .beat-actions:not(.is-editing) > :not(.direct-action) { display: none; }
+  .beat-actions:not(.is-editing) > :not(.direct-action, .beat-edit-action) { display: none; }
 }
+.sf-graph-item { outline: none; }
+.sf-graph-focus-outer, .sf-graph-focus-inner { opacity: 0; pointer-events: none; }
+.sf-graph-item:focus-visible .sf-graph-focus-outer,
+.sf-graph-item:focus-visible .sf-graph-focus-inner { opacity: 1; }
 
 @media (width < 64rem) {
   .book-sidebar { display: none; }
