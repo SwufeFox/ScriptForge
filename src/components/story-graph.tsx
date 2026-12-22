@@ -406,6 +406,7 @@ export function StoryGraph({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         onSelectEntity(null);
         onSelectRelation(null);
         return;
@@ -647,6 +648,9 @@ export function StoryGraph({
                       const labelY = 0.25 * a.y + 0.5 * cy + 0.25 * b.y;
                       const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
                       const emphasized = isSelected || isLive || (Boolean(focusId) && isConnected);
+                      const labelWidth = Math.max(44, rel.type.length * 11 + 14);
+                      const labelHitWidth = Math.max(labelWidth, Math.ceil(24 / zoom));
+                      const labelHitHeight = Math.max(20, Math.ceil(24 / zoom));
 
                       return (
                         <g
@@ -657,9 +661,16 @@ export function StoryGraph({
                             onSelectEntity(null);
                             onSelectRelation(selectedRelationId === rel.id ? null : rel.id);
                           }}
+                          onPointerDown={(event) => event.stopPropagation()}
                           opacity={isConnected ? 1 : 0.16}
                         >
-                          <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth={24}
+                            vectorEffect="non-scaling-stroke"
+                          />
                           <path
                             d={d}
                             fill="none"
@@ -671,13 +682,20 @@ export function StoryGraph({
                           />
                           <g transform={`translate(${labelX} ${labelY})`}>
                             <rect
+                              fill="transparent"
+                              height={labelHitHeight}
+                              width={labelHitWidth}
+                              x={-labelHitWidth / 2}
+                              y={-labelHitHeight / 2}
+                            />
+                            <rect
                               fill="var(--color-background)"
                               height={20}
                               rx={6}
                               stroke={emphasized ? "var(--color-primary)" : "var(--color-border)"}
                               strokeWidth={1}
-                              width={Math.max(44, rel.type.length * 11 + 14)}
-                              x={-Math.max(44, rel.type.length * 11 + 14) / 2}
+                              width={labelWidth}
+                              x={-labelWidth / 2}
                               y={-10}
                             />
                             <text

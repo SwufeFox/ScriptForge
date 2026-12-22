@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { BorderBeam } from "@appica/ui-react/border-beam";
 import { Button } from "@appica/ui-react/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
@@ -23,6 +23,8 @@ interface AgentPanelProps {
   revisions: Revision[];
   open: boolean;
   setOpen: (value: boolean) => void;
+  historyPanelId: string;
+  historyButtonRef: RefObject<HTMLButtonElement | null>;
   doc: ScreenplayDocument | null;
   scope: string;
   pinned?: AgentTarget;
@@ -35,9 +37,8 @@ interface AgentPanelProps {
   undo: () => void;
   stop: () => void;
   inspect: (id: string) => void;
-  submit: (request: AgentRequest) => void;
-  prompt: string;
-  onPrompt: (value: string) => void;
+  submit: (request: AgentRequest) => boolean;
+  resetKey: number;
 }
 
 function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "status" | "stream" | "live" | "pinned">) {
@@ -89,7 +90,13 @@ function Changes({ revision, searching }: { revision: Revision; searching: boole
   </Collapsible>;
 }
 
-function History({ conversation, revisions, doc, live, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps) {
+interface HistoryProps extends AgentPanelProps {
+  historyRef: RefObject<HTMLElement | null>;
+  onDismiss: () => void;
+  onReedit: (request: string) => void;
+}
+
+function History({ conversation, revisions, doc, live, status, setOpen, historyPanelId, historyRef, onDismiss, onReedit, undoTurn, undo, inspect }: HistoryProps) {
   const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
   const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
   const [query, setQuery] = useState("");
@@ -102,12 +109,12 @@ function History({ conversation, revisions, doc, live, status, setOpen, undoTurn
   useEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
   }, [tab, search, conversation, revisions, answer, description, edit]);
-  return <section className="agent-history sf-animate-in" aria-label="对话与改动">
+  return <section ref={historyRef} id={historyPanelId} role="dialog" aria-modal="false" aria-label="历史对话与改动" tabIndex={-1} className="agent-history sf-animate-in">
     <Tabs className="flex min-h-0 flex-1 flex-col gap-0" size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
       <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
         <TabsList aria-label="历史类型"><TabsTrigger value="conversation">对话{search && ` ${turns.length}`}</TabsTrigger><TabsTrigger value="changes">修改{search && ` ${edits.length}`}</TabsTrigger></TabsList>
         <Input type="search" aria-label="搜索历史" placeholder="搜索历史" value={query} onChange={event => { follow.current = true; setQuery(event.target.value); }} className="ms-auto h-8 min-w-0 max-w-60" />
-        <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={() => setOpen(false)}><X /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={onDismiss}><X /></Button>
       </div>
       <TabsContent value="conversation" className="flex min-h-0 flex-1 flex-col">
         <div className="agent-log flex-1" ref={tab === "conversation" ? log : undefined} role="log" aria-label="对话记录" onScroll={event => {
@@ -136,9 +143,7 @@ function History({ conversation, revisions, doc, live, status, setOpen, undoTurn
               })}</CollapsibleContent>
             </Collapsible>}
             {!status && i === undoTurn && <Button className="self-start" size="sm" variant="ghost" onClick={undo}><ArrowBackUp />撤回本次改动</Button>}
-            {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => {
-              onPrompt(turn.request); setOpen(false);
-            }}>重新编辑</Button>}
+            {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => onReedit(turn.request)}>重新编辑</Button>}
           </section>)}
         </div>
       </TabsContent>
@@ -159,24 +164,76 @@ function History({ conversation, revisions, doc, live, status, setOpen, undoTurn
 }
 
 export function AgentPanel(props: AgentPanelProps) {
-  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, prompt, onPrompt } = props;
+  const { conversation, open, setOpen, historyButtonRef, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, resetKey } = props;
+  const [prompt, setPrompt] = useState("");
+  const dockRef = useRef<HTMLElement>(null);
+  const historyRef = useRef<HTMLElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const running = Boolean(status);
   const latest = conversation.at(-1);
   const wasRunning = useRef(false);
+  const wasOpen = useRef(open);
+  const autoOpenedRef = useRef(false);
+  const dismissHistory = useCallback(() => {
+    setOpen(false);
+    historyButtonRef.current?.focus({ preventScroll: true });
+  }, [setOpen, historyButtonRef]);
+  const reedit = useCallback((request: string) => {
+    setPrompt(request);
+    setOpen(false);
+    box.current?.focus({ preventScroll: true });
+  }, [setOpen]);
+  useEffect(() => {
+    if (!resetKey) return;
+    setPrompt("");
+  }, [resetKey]);
   useEffect(() => {
     if (!focusRequest) return;
     setOpen(false);
     box.current?.focus({ preventScroll: true });
   }, [focusRequest, setOpen]);
   useEffect(() => {
-    if (wasRunning.current && !running && (latest?.state === "failed" || latest?.mode === "ask")) setOpen(true);
+    if (wasRunning.current && !running && (latest?.state === "failed" || latest?.mode === "ask")) {
+      autoOpenedRef.current = true;
+      setOpen(true);
+    }
     wasRunning.current = running;
   }, [running, latest, setOpen]);
-  return <footer className="agent-dock" aria-label="编剧助手" data-running={running || undefined}
-    onKeyDown={event => { if (event.key === "Escape") { if (open) setOpen(false); else unpin(); } }}>
+  useEffect(() => {
+    if (!wasOpen.current && open) {
+      const autoOpened = autoOpenedRef.current;
+      autoOpenedRef.current = false;
+      if (!autoOpened || document.activeElement !== box.current) {
+        historyRef.current?.focus({ preventScroll: true });
+      }
+    }
+    wasOpen.current = open;
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      dismissHistory();
+    }
+    function onFocusIn(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (dockRef.current?.contains(target)) return;
+      if (historyButtonRef.current?.contains(target)) return;
+      setOpen(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("focusin", onFocusIn);
+    };
+  }, [open, dismissHistory, setOpen, historyButtonRef]);
+  return <footer ref={dockRef} className="agent-dock" aria-label="编剧助手" data-running={running || undefined}
+    onKeyDown={event => { if (event.key === "Escape" && !open) unpin(); }}>
     <div className="agent-column">
-      {open && <History {...props} />}
+      {open && <History {...props} historyRef={historyRef} onDismiss={dismissHistory} onReedit={reedit} />}
       {running && !open && <Activity status={status} stream={stream} live={live} pinned={pinned} />}
       {pinned && !running && <div className="agent-anchor" data-pinned>
         <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
@@ -187,11 +244,12 @@ export function AgentPanel(props: AgentPanelProps) {
         <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
           <form className="agent-composer" onSubmit={event => {
             event.preventDefault();
-            if (!running && prompt.trim()) submit({ kind: "auto", instruction: prompt.trim() });
+            const instruction = prompt.trim();
+            if (!running && instruction && submit({ kind: "auto", instruction })) setPrompt("");
           }}>
             <div className="flex items-end gap-1">
               <Textarea aria-label="发给编剧助手" ref={box} className="field-sizing-content min-w-0 flex-1" name="prompt" rows={1} value={prompt}
-                autoComplete="off" onChange={event => onPrompt(event.target.value)}
+                autoComplete="off" onChange={event => setPrompt(event.target.value)}
                 placeholder={running ? "可以先写下下一条要求…" : pinned ? "这里想怎么改？" : "提问、改编，或选中文字交给助手…"}
                 onKeyDown={event => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
