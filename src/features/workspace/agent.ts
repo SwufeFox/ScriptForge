@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
 import { streamScreenplay } from "../../lib/http";
 import type { AgentStreamEvent, GenerateRequest, ScreenplayMutation, TouchedTarget } from "../../types/api";
@@ -206,7 +206,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
   // Retire the live surface in the same paint as the selected, committed scene.
   useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
-  async function run(data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) {
+  const run = useCallback(async (data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) => {
     if (controller.current) return;
     const ctrl = new AbortController();
     controller.current = ctrl;
@@ -285,7 +285,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
           if (request.kind === "auto") live.push(event);
           break;
         case "tool_start": {
-          if (event.name === "start_writing") { setStatus(event.desc || event.label); break; }
+          if (event.name === "start_writing" || event.name === "draft_chapters") { setStatus(event.desc || event.label); break; }
           const line = event.desc || [event.label, event.detail].filter(Boolean).join(" · ");
           if (event.name !== "finish") operation = line;
           activity(line);
@@ -294,7 +294,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
         }
         case "tool_end":
           live.complete(event.id, event.ok);
-          if (event.ok && (event.name === "start_writing" || event.name === "finish")) break;
+          if (event.ok && (event.name === "start_writing" || event.name === "draft_chapters" || event.name === "finish")) break;
           log({ desc: event.desc || event.label, detail: event.detail, ok: event.ok });
           if (event.detail) activity(event.detail);
           if (event.excerpt) activity(event.excerpt);
@@ -409,6 +409,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       setStream([]);
       setTouched(undefined);
     }
-  }
-  return { run, status, touched, reading, stream, live, stop: () => controller.current?.abort() };
+  }, [setData, showScene, live]);
+  const stop = useCallback(() => { controller.current?.abort(); }, []);
+  return { run, status, touched, reading, stream, live, stop };
 }
