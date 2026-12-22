@@ -36,9 +36,8 @@ interface AgentPanelProps {
   undo: () => void;
   stop: () => void;
   inspect: (id: string) => void;
-  submit: (request: AgentRequest) => void;
-  prompt: string;
-  onPrompt: (value: string) => void;
+  submit: (request: AgentRequest) => boolean;
+  resetKey: number;
 }
 
 function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "status" | "stream" | "live" | "pinned">) {
@@ -153,7 +152,8 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
 }
 
 export function AgentPanel(props: AgentPanelProps) {
-  const { conversation, open, setOpen, historyButtonRef, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, prompt, onPrompt } = props;
+  const { conversation, open, setOpen, historyButtonRef, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, resetKey } = props;
+  const [prompt, setPrompt] = useState("");
   const dockRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -167,10 +167,14 @@ export function AgentPanel(props: AgentPanelProps) {
     historyButtonRef.current?.focus({ preventScroll: true });
   }, [setOpen, historyButtonRef]);
   const reedit = useCallback((request: string) => {
-    onPrompt(request);
+    setPrompt(request);
     setOpen(false);
     box.current?.focus({ preventScroll: true });
-  }, [onPrompt, setOpen]);
+  }, [setOpen]);
+  useEffect(() => {
+    if (!resetKey) return;
+    setPrompt("");
+  }, [resetKey]);
   useEffect(() => {
     if (!focusRequest) return;
     setOpen(false);
@@ -228,11 +232,12 @@ export function AgentPanel(props: AgentPanelProps) {
         <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
           <form className="agent-composer" onSubmit={event => {
             event.preventDefault();
-            if (!running && prompt.trim()) submit({ kind: "auto", instruction: prompt.trim() });
+            const instruction = prompt.trim();
+            if (!running && instruction && submit({ kind: "auto", instruction })) setPrompt("");
           }}>
             <div className="flex items-end gap-1">
               <Textarea aria-label="发给编剧助手" ref={box} className="field-sizing-content min-w-0 flex-1" name="prompt" rows={1} value={prompt}
-                autoComplete="off" onChange={event => onPrompt(event.target.value)}
+                autoComplete="off" onChange={event => setPrompt(event.target.value)}
                 placeholder={running ? "可以先写下下一条要求…" : pinned ? "这里想怎么改？" : "提问、改编，或选中文字交给助手…"}
                 onKeyDown={event => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

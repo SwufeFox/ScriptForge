@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
@@ -30,7 +30,7 @@ interface ResultPanelProps {
   onGraph: (target?: AgentTarget) => void;
 }
 
-export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
   function chooseEntity(id: string | null) {
@@ -62,4 +62,4 @@ export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, te
       </Field>
     </div>}
   </div>;
-}
+});
