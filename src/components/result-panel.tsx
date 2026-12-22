@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
+import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget, TouchedTarget } from "../types/api";
@@ -54,8 +55,11 @@ export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, te
         <h1 className="book-type text-xl font-semibold text-foreground-intense">剧本文本</h1>
         <CopyButton copiedLabel="已复制" label="复制" size="sm" value={text} variant="ghost">复制</CopyButton>
       </div>
-      {textError && <p className="text-sm text-error-emphasis" role="alert">{textError}</p>}
-      <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
+      <Field className="flex min-h-0 flex-1 flex-col" invalid={Boolean(textError)}>
+        <FieldLabel className="sr-only">整份剧本文本</FieldLabel>
+        <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
+        <FieldError match={Boolean(textError)}>{textError}</FieldError>
+      </Field>
     </div>}
   </div>;
 }
