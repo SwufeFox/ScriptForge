@@ -106,6 +106,7 @@
 .script-paper { background: var(--studio); border-radius: var(--radius-lg); border: 1px solid var(--border); }
 .script-copy { font-size: 1rem; line-height: 2; letter-spacing: .01em; }
 .scene-rail { width: clamp(12rem, 16vw, 17rem); }
+.sf-target-min { min-width: 1.5rem; min-height: 1.5rem; }
 
 .agent-dock { position: relative; z-index: 25; flex: none; pointer-events: none; font-size: .875rem; padding: .8rem 1.25rem max(1.15rem, env(safe-area-inset-bottom)); }
 .agent-column { position: relative; width: min(100%, 48rem); margin-inline: auto; pointer-events: auto; }

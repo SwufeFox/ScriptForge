@@ -44,7 +44,7 @@ export function EntityPreview({
   return (
     <PreviewCard>
       <PreviewCardTrigger
-        className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-background-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
+        className={`inline-flex min-h-6 min-w-6 items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-background-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
         render={
           <button
             onClick={(event) => {
