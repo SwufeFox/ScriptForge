@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
@@ -28,6 +28,7 @@ import {
   BEAT_TYPE_LABEL,
   BEAT_TYPES,
   INT_EXT_OPTIONS,
+  createEntityPreviewIndex,
   getEntityLabel,
   nextId,
   parseChapterList,
@@ -78,6 +79,10 @@ export function ScriptStudio({
     null;
 
   const entityOptions = screenplay.entities;
+  const entityIndex = useMemo(
+    () => createEntityPreviewIndex(screenplay.entities),
+    [screenplay.entities],
+  );
   const activeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const orientation = window.matchMedia("(min-width: 64rem)");
@@ -311,6 +316,7 @@ export function ScriptStudio({
                       <EntityPreview
                         className="font-mono text-xs font-semibold text-foreground-intense"
                         entityId={currentScene.slugline.location_id}
+                        entityIndex={entityIndex}
                         onInspectEntity={onInspectEntity}
                         screenplay={screenplay}
                       />
@@ -466,6 +472,7 @@ export function ScriptStudio({
                                 <EntityPreview
                                   className="text-sm font-semibold tracking-wide text-foreground-intense"
                                   entityId={beat.entity_id}
+                                  entityIndex={entityIndex}
                                   onInspectEntity={onInspectEntity}
                                   screenplay={screenplay}
                                 />
