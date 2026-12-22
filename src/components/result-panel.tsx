@@ -20,6 +20,7 @@ interface ResultPanelProps {
   text: string;
   textError: string;
   onText: (text: string) => void;
+  onTextBlur?: () => void;
   selected: string | null;
   onSelect: (id: string | null) => void;
   chapter: number;
@@ -29,7 +30,7 @@ interface ResultPanelProps {
   onGraph: (target?: AgentTarget) => void;
 }
 
-export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
   function chooseEntity(id: string | null) {
@@ -55,7 +56,7 @@ export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, te
         <CopyButton copiedLabel="已复制" label="复制" size="sm" value={text} variant="ghost">复制</CopyButton>
       </div>
       {textError && <p className="text-sm text-error" role="alert">{textError}</p>}
-      <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
+      <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} onBlur={() => onTextBlur?.()} />
     </div>}
   </div>;
 }
