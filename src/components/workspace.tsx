@@ -26,6 +26,7 @@ import type { StudioTab } from "./result-panel";
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
+const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
   draft: blankWorkspaceFormValues, document: null, original: null, rawEdit: null,
   chapter: 1, scene: null, reading: false, conversation: [], revisions: [], undo: null,
@@ -60,6 +61,7 @@ export function Workspace() {
     },
   }));
   const files = useRef<HTMLInputElement>(null);
+  const historyButtonRef = useRef<HTMLButtonElement>(null);
   const { run, status, touched, reading, stream, live, stop } = useAgent(setData, id => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
@@ -316,7 +318,8 @@ export function Workspace() {
 
   const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
     scope={target.label} pinned={pin} unpin={() => setPin(undefined)} focusRequest={focusRequest}
-    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} prompt={prompt} onPrompt={setPrompt}
+    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} historyPanelId={HISTORY_PANEL_ID}
+    historyButtonRef={historyButtonRef} prompt={prompt} onPrompt={setPrompt}
     undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />;
   const open = () => files.current?.click();
   return <DirectionContext.Provider value={{ aim, target, running, reading, live }}>
@@ -325,7 +328,8 @@ export function Workspace() {
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
       saved={saved} running={running} onTab={navigate} onExport={exportScript} onOpen={open}
       onNew={() => setConfirm({ label: "清空当前作品并新建", run: () => replace({ ...initial }) })}
-      historyOpen={historyOpen} onHistory={() => setHistoryOpen(value => !value)}
+      historyOpen={historyOpen} historyPanelId={HISTORY_PANEL_ID} historyButtonRef={historyButtonRef}
+      onHistory={() => setHistoryOpen(value => !value)}
       onChapter={hasSource && book.indexed && view === "source" && !linked && (book.chapters.length > 1 || reviews.has(chapter)) ? () => submit({ kind: "adapt", chapter }) : undefined}
       onBook={hasSource && unprocessed > 0 ? () => submit({ kind: "adapt" }) : undefined}
       onLinked={linked ? () => inspect(linked.id) : undefined} resuming={!!(covered.size || reviews.size)}
