@@ -487,6 +487,7 @@ export function StoryGraph({
       if (eventTarget?.closest('[role="dialog"], [role="alertdialog"]')) return;
 
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         if (connectFromId) {
           setConnectFromId(null);
           return;
@@ -763,6 +764,8 @@ export function StoryGraph({
                       const toLabel = getEntityLabel(screenplay.entities, rel.to);
                       const relType = rel.type || "关联";
                       const labelWidth = Math.max(44, relType.length * 11 + 14);
+                      const labelHitWidth = Math.max(labelWidth, Math.ceil(24 / zoom));
+                      const labelHitHeight = Math.max(20, Math.ceil(24 / zoom));
 
                       return (
                         <g
@@ -786,12 +789,19 @@ export function StoryGraph({
                             }
                             graphRoving.handleKeyDown(edgeItemId, event);
                           }}
+                          onPointerDown={(event) => event.stopPropagation()}
                           opacity={isConnected ? 1 : 0.16}
                           ref={graphRoving.registerItem(edgeItemId)}
                           role="button"
                           tabIndex={graphRoving.getTabIndex(edgeItemId)}
                         >
-                          <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth={24}
+                            vectorEffect="non-scaling-stroke"
+                          />
                           <path
                             className="sf-graph-focus-outer"
                             d={d}
@@ -816,6 +826,13 @@ export function StoryGraph({
                             strokeWidth={emphasized ? 2 : 1.35}
                           />
                           <g transform={`translate(${labelX} ${labelY})`}>
+                            <rect
+                              fill="transparent"
+                              height={labelHitHeight}
+                              width={labelHitWidth}
+                              x={-labelHitWidth / 2}
+                              y={-labelHitHeight / 2}
+                            />
                             <rect
                               className="sf-graph-focus-outer"
                               fill="none"
