@@ -37,30 +37,35 @@ export function LiveStage({ live, chapters, children }: { live: LiveOutput; chap
     el.scrollTo({ top: bottom, behavior: jump || window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }, [writing, scenes]);
 
-  return <>
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={writing}>{children}</main>
-    {writing && <section className="live-stage" aria-label="剧本实时预览" aria-busy="true">
-      <header>
-        <span className="live-indicator" />正在起草
-        <Button variant="ghost" size="sm" className="ms-auto" onClick={() => live.follow(false)}><ArrowBackUp />返回工作区</Button>
-      </header>
-      <div className="live-scroll" ref={viewport} onScroll={event => {
-        const el = event.currentTarget;
-        if (el.scrollTop < lastTop.current - 1) tail.current = false;
-      else if (el.scrollHeight - el.scrollTop - el.clientHeight < 12) tail.current = true;
-      lastTop.current = el.scrollTop;
-      }}>
-        {scenes.map((scene, index) => <article key={index} className="live-scene">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-foreground-muted">
-            {scene.chapter && <span className="text-[var(--print)]">{chapters[scene.chapter - 1]?.title}</span>}
-            {scene.location && <span>{scene.location}</span>}{scene.time && <span>{scene.time}</span>}
-          </div>
-          {scene.title && <h2 className="book-type text-2xl font-semibold text-foreground-intense sm:text-3xl">{scene.title}</h2>}
-          {scene.summary && <p className="text-sm leading-7">{scene.summary}</p>}
-          {scene.objective && <p className="text-xs leading-6 text-foreground-muted">戏剧目标　{scene.objective}</p>}
-          {scene.beats.map((beat, i) => beat.content && <LiveBeat key={i} beat={beat} />)}
-        </article>)}
+  return (
+    <main id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none">
+      <div className={writing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"} hidden={writing}>
+        {children}
       </div>
-    </section>}
-  </>;
+      {writing && <section className="live-stage" aria-label="剧本实时预览" aria-busy="true">
+        <header>
+          <span className="live-indicator" aria-hidden="true" />
+          <h1>正在起草</h1>
+          <Button variant="ghost" size="sm" className="ms-auto" onClick={() => live.follow(false)}><ArrowBackUp />返回工作区</Button>
+        </header>
+        <div className="live-scroll" ref={viewport} onScroll={event => {
+          const el = event.currentTarget;
+          if (el.scrollTop < lastTop.current - 1) tail.current = false;
+          else if (el.scrollHeight - el.scrollTop - el.clientHeight < 12) tail.current = true;
+          lastTop.current = el.scrollTop;
+        }}>
+          {scenes.map((scene, index) => <article key={index} className="live-scene">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-foreground-muted">
+              {scene.chapter && <span className="text-[var(--print)]">{chapters[scene.chapter - 1]?.title}</span>}
+              {scene.location && <span>{scene.location}</span>}{scene.time && <span>{scene.time}</span>}
+            </div>
+            {scene.title && <h2 className="book-type text-2xl font-semibold text-foreground-intense sm:text-3xl">{scene.title}</h2>}
+            {scene.summary && <p className="text-sm leading-7">{scene.summary}</p>}
+            {scene.objective && <p className="text-xs leading-6 text-foreground-muted">戏剧目标　{scene.objective}</p>}
+            {scene.beats.map((beat, i) => beat.content && <LiveBeat key={i} beat={beat} />)}
+          </article>)}
+        </div>
+      </section>}
+    </main>
+  );
 }

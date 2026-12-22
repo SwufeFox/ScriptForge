@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
@@ -69,6 +69,7 @@ export function ScriptStudio({
 }: ScriptStudioProps) {
   const { target, running, live } = useDirection();
   const edit = useSyncExternalStore(live.subscribe, live.getEdit, live.getEdit);
+  const sceneRailHeadingId = useId();
   const [mode, setMode] = useState<"sheet" | "form">("sheet");
   const [editingBeatIndex, setEditingBeatIndex] = useState<number | null>(null);
 
@@ -179,11 +180,12 @@ export function ScriptStudio({
 
   return (
     <div className="script-stage mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col gap-3 px-3 pt-3 lg:flex-row lg:gap-6 lg:px-6 lg:pt-5">
-      <aside className="scene-rail flex min-h-0 min-w-0 shrink-0 flex-col gap-2">
+      <h1 className="sr-only">{currentScene ? `剧本编辑：${currentScene.title || currentScene.id}` : "剧本编辑"}</h1>
+      <aside className="scene-rail flex min-h-0 min-w-0 shrink-0 flex-col gap-2" aria-labelledby={sceneRailHeadingId}>
         <div className="flex items-center justify-between gap-2 px-2">
-          <span className="text-xs font-medium tracking-wide text-foreground-muted">
+          <h2 id={sceneRailHeadingId} className="text-xs font-medium tracking-wide text-foreground-muted">
             场次 · {screenplay.scenes.length}
-          </span>
+          </h2>
           <Button onClick={addScene} size="sm" type="button" variant="ghost">
             <Plus data-icon="start" />
             新建
@@ -531,13 +533,13 @@ export function ScriptStudio({
                     <div className="grid grid-cols-1 gap-4 text-xs text-foreground-muted sm:grid-cols-2">
                       {currentScene.notes?.adaptation_reason ? (
                         <div className="space-y-1">
-                          <span className="font-medium text-foreground">改编意图</span>
+                          <h3 className="font-medium text-foreground">改编意图</h3>
                           <p className="leading-6">{currentScene.notes.adaptation_reason}</p>
                         </div>
                       ) : null}
                       {(currentScene.notes?.open_questions?.length ?? 0) > 0 ? (
                         <div className="space-y-1">
-                          <span className="font-medium text-foreground">待定线索</span>
+                          <h3 className="font-medium text-foreground">待定线索</h3>
                           <ul className="list-disc space-y-0.5 ps-4 leading-6">
                             {currentScene.notes?.open_questions?.map((q, idx) => (
                               <li key={idx}>{q}</li>

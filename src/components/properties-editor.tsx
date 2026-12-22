@@ -56,7 +56,7 @@ export function PropertiesEditor({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground-muted">{title}</span>
+        <h3 className="text-xs font-medium text-foreground-muted">{title}</h3>
         <Button onClick={addProperty} size="sm" type="button" variant="ghost">
           <Plus data-icon="start" />
           添加
