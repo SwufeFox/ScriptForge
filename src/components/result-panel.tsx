@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
@@ -21,6 +21,7 @@ interface ResultPanelProps {
   text: string;
   textError: string;
   onText: (text: string) => void;
+  onTextBlur?: () => void;
   selected: string | null;
   onSelect: (id: string | null) => void;
   chapter: number;
@@ -30,7 +31,7 @@ interface ResultPanelProps {
   onGraph: (target?: AgentTarget) => void;
 }
 
-export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
   function chooseEntity(id: string | null) {
@@ -57,9 +58,9 @@ export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, te
       </div>
       <Field className="flex min-h-0 flex-1 flex-col" invalid={Boolean(textError)}>
         <FieldLabel className="sr-only">整份剧本文本</FieldLabel>
-        <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
+        <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} onBlur={() => onTextBlur?.()} />
         <FieldError match={Boolean(textError)}>{textError}</FieldError>
       </Field>
     </div>}
   </div>;
-}
+});

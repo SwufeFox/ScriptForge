@@ -1,6 +1,15 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@appica/ui-react/alert-dialog";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
@@ -15,11 +24,21 @@ import {
 } from "@appica/ui-react/select";
 import { Separator } from "@appica/ui-react/separator";
 import {
+  Toolbar,
+  ToolbarButton,
+  ToolbarGroup,
+  ToolbarSeparator,
+} from "@appica/ui-react/toolbar";
+import {
+  ArrowDown,
+  ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Focus2,
   LayoutGrid,
   Link,
   List,
+  Minus,
   Network,
   Plus,
   Search,
@@ -35,6 +54,7 @@ import {
   propertyText,
   withoutEntity,
 } from "../lib/screenplay-helpers";
+import { useRovingFocus } from "../lib/use-roving-focus";
 import type { TouchedTarget } from "../types/api";
 import type {
   ScreenplayDocument,
@@ -43,6 +63,7 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
+import { SelectableRowButton, StatusRegion, ToggleChip } from "./a11y-primitives";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
@@ -64,6 +85,8 @@ interface NodePos {
 
 const CANVAS_W = 860;
 const CANVAS_H = 560;
+const PAN_STEP = 48;
+const NODE_NUDGE_STEP = 24;
 
 function computeInitialLayout(
   entities: ScreenplayEntity[],
@@ -186,7 +209,13 @@ export function StoryGraph({
   const [positions, setPositions] = useState<Record<string, NodePos>>({});
   const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: "entity"; id: string; label: string }
+    | { kind: "relation"; id: string; label: string }
+    | null
+  >(null);
 
+  const graphHelpId = useId();
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<
     | { kind: "node"; id: string; moved: boolean }
@@ -328,6 +357,56 @@ export function StoryGraph({
     setZoom(1);
   }
 
+  function panCanvas(dx: number, dy: number) {
+    setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+  }
+
+  function nudgeNode(id: string, dx: number, dy: number) {
+    setPositions((prev) => {
+      const current = prev[id];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [id]: {
+          x: current.x + dx,
+          y: current.y + dy,
+        },
+      };
+    });
+  }
+
+  function requestDeleteEntity(id: string) {
+    const entity = screenplay.entities.find((item) => item.id === id);
+    if (!entity) return;
+    setPendingDelete({
+      kind: "entity",
+      id,
+      label: entity.name || entity.id,
+    });
+  }
+
+  function requestDeleteRelation(id: string) {
+    const relation = screenplay.relations.find((item) => item.id === id);
+    if (!relation) return;
+    const fromLabel = getEntityLabel(screenplay.entities, relation.from);
+    const toLabel = getEntityLabel(screenplay.entities, relation.to);
+    setPendingDelete({
+      kind: "relation",
+      id,
+      label: `${fromLabel} ${relation.type || "关联"} ${toLabel}`,
+    });
+  }
+
+  function confirmDelete() {
+    if (!pendingDelete) return;
+    if (pendingDelete.kind === "entity") {
+      removeEntity(pendingDelete.id);
+    } else {
+      removeRelation(pendingDelete.id);
+    }
+    setPendingDelete(null);
+  }
+
   function addEntity() {
     const id = nextId("ent", screenplay.entities.map((item) => item.id));
     const entity: ScreenplayEntity = {
@@ -402,11 +481,19 @@ export function StoryGraph({
     onSelectEntity(selectedEntityId === id ? null : id);
   }
 
-  // Delete/Backspace removes the selected entity or relation; Escape clears selection
+  // Scoped Delete/Backspace inside SVG opens confirmation dialog; Escape cancels connect or clears selection
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (pendingDelete) return;
+      const eventTarget = event.target as HTMLElement | null;
+      if (eventTarget?.closest('[role="dialog"], [role="alertdialog"]')) return;
+
       if (event.key === "Escape") {
         if (event.defaultPrevented) return;
+        if (connectFromId) {
+          setConnectFromId(null);
+          return;
+        }
         onSelectEntity(null);
         onSelectRelation(null);
         return;
@@ -414,31 +501,31 @@ export function StoryGraph({
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
 
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable ||
-          target.closest('[role="dialog"]'))
-      ) {
+      if (!(event.target instanceof Node) || !svgRef.current?.contains(event.target)) {
         return;
       }
 
       if (selectedEntityId) {
         event.preventDefault();
-        removeEntity(selectedEntityId);
+        requestDeleteEntity(selectedEntityId);
         return;
       }
       if (selectedRelationId) {
         event.preventDefault();
-        removeRelation(selectedRelationId);
+        requestDeleteRelation(selectedRelationId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedEntityId, selectedRelationId, screenplay, onChange, onSelectEntity, onSelectRelation]);
+  }, [
+    pendingDelete,
+    connectFromId,
+    selectedEntityId,
+    selectedRelationId,
+    screenplay,
+    onSelectEntity,
+    onSelectRelation,
+  ]);
 
   // Group parallel edges between same unordered pair so curves fan smoothly
   const edgeCurves = useMemo(() => {
@@ -458,6 +545,28 @@ export function StoryGraph({
     });
   }, [visibleRelations]);
 
+  const graphItemIds = useMemo(() => {
+    const nodeIds = filteredEntities
+      .filter((entity) => Boolean(positions[entity.id]))
+      .map((entity) => `node:${entity.id}`);
+    const edgeIds = edgeCurves
+      .filter(({ rel }) => Boolean(positions[rel.from] && positions[rel.to]))
+      .map(({ rel }) => `edge:${rel.id}`);
+    return [...nodeIds, ...edgeIds];
+  }, [filteredEntities, edgeCurves, positions]);
+
+  const preferredGraphItemId = selectedEntityId
+    ? `node:${selectedEntityId}`
+    : selectedRelationId
+      ? `edge:${selectedRelationId}`
+      : null;
+
+  const graphRoving = useRovingFocus<SVGGElement>({
+    items: graphItemIds,
+    preferredId: preferredGraphItemId,
+    orientation: "both",
+  });
+
   const hasSelection = Boolean(selectedEntity || selectedRelation);
 
   return (
@@ -471,18 +580,18 @@ export function StoryGraph({
           </ToggleGroup>
           {entityTypes.length > 0 ? (
             <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 *:shrink-0">
-              <Chip
+              <ToggleChip
                 onClick={() => setTypeFilters([])}
+                pressed={typeFilters.length === 0}
                 size="sm"
-                variant={typeFilters.length === 0 ? "primary" : "outline"}
               >
                 全部
-              </Chip>
+              </ToggleChip>
               {entityTypes.map((type) => {
                 const style = getEntityTypeStyle(type, entityTypes);
                 const active = typeFilters.includes(type);
                 return (
-                  <Chip
+                  <ToggleChip
                     key={type}
                     onClick={() =>
                       setTypeFilters((cur) =>
@@ -491,12 +600,12 @@ export function StoryGraph({
                           : [...cur, type],
                       )
                     }
+                    pressed={active}
                     size="sm"
-                    variant={active ? "primary" : "outline"}
                   >
-                    <span className={`size-1.5 rounded-full ${style.dotClass}`} />
+                    <span aria-hidden="true" className={`size-1.5 rounded-full ${style.dotClass}`} />
                     {type}
-                  </Chip>
+                  </ToggleChip>
                 );
               })}
             </div>
@@ -543,16 +652,18 @@ export function StoryGraph({
         </div>
       </div>
 
-      {connectFromId ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
-          <span>
-            正在从 <strong>{getEntityLabel(screenplay.entities, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
-          </span>
-          <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
-            取消
-          </Button>
-        </div>
-      ) : null}
+      <StatusRegion className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
+        {connectFromId ? (
+          <>
+            <span>
+              正在从 <strong>{getEntityLabel(screenplay.entities, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
+            </span>
+            <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
+              取消
+            </Button>
+          </>
+        ) : null}
+      </StatusRegion>
 
       {/* Main split: Graph/List + Inspector */}
       <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-3">
@@ -571,7 +682,12 @@ export function StoryGraph({
               </div>
             ) : (
               <>
+                <p className="sr-only" id={graphHelpId}>
+                  使用方向键在故事图谱的节点和关系之间切换焦点，按 Enter 或空格选中节点或完成连线，按 Shift 加方向键微调已选节点位置，按 Delete 或 Backspace 删除已选项。
+                </p>
                 <svg
+                  aria-describedby={graphHelpId}
+                  aria-label="故事图谱"
                   className="h-full w-full cursor-grab touch-none select-none active:cursor-grabbing"
                   onPointerDown={(event) => {
                     if (event.target === event.currentTarget) {
@@ -591,6 +707,7 @@ export function StoryGraph({
                     setZoom((z) => Math.max(0.55, Math.min(1.85, z - event.deltaY * 0.0008)));
                   }}
                   ref={svgRef}
+                  role="region"
                   viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
                 >
                   <defs>
@@ -647,21 +764,41 @@ export function StoryGraph({
                       const labelY = 0.25 * a.y + 0.5 * cy + 0.25 * b.y;
                       const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
                       const emphasized = isSelected || isLive || (Boolean(focusId) && isConnected);
-                      const labelWidth = Math.max(44, rel.type.length * 11 + 14);
+                      const edgeItemId = `edge:${rel.id}`;
+                      const fromLabel = getEntityLabel(screenplay.entities, rel.from);
+                      const toLabel = getEntityLabel(screenplay.entities, rel.to);
+                      const relType = rel.type || "关联";
+                      const labelWidth = Math.max(44, relType.length * 11 + 14);
                       const labelHitWidth = Math.max(labelWidth, Math.ceil(24 / zoom));
                       const labelHitHeight = Math.max(20, Math.ceil(24 / zoom));
 
                       return (
                         <g
-                          className="cursor-pointer transition-opacity"
+                          aria-label={`关系：${fromLabel} ${relType} ${toLabel}`}
+                          aria-pressed={isSelected}
+                          className="sf-graph-item cursor-pointer transition-opacity"
                           key={rel.id}
                           onClick={(event) => {
                             event.stopPropagation();
                             onSelectEntity(null);
                             onSelectRelation(selectedRelationId === rel.id ? null : rel.id);
                           }}
+                          onFocus={() => graphRoving.setActiveId(edgeItemId)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              onSelectEntity(null);
+                              onSelectRelation(selectedRelationId === rel.id ? null : rel.id);
+                              return;
+                            }
+                            graphRoving.handleKeyDown(edgeItemId, event);
+                          }}
                           onPointerDown={(event) => event.stopPropagation()}
                           opacity={isConnected ? 1 : 0.16}
+                          ref={graphRoving.registerItem(edgeItemId)}
+                          role="button"
+                          tabIndex={graphRoving.getTabIndex(edgeItemId)}
                         >
                           <path
                             d={d}
@@ -669,6 +806,20 @@ export function StoryGraph({
                             stroke="transparent"
                             strokeWidth={24}
                             vectorEffect="non-scaling-stroke"
+                          />
+                          <path
+                            className="sf-graph-focus-outer"
+                            d={d}
+                            fill="none"
+                            stroke="var(--color-background)"
+                            strokeWidth={6}
+                          />
+                          <path
+                            className="sf-graph-focus-inner"
+                            d={d}
+                            fill="none"
+                            stroke="var(--color-primary)"
+                            strokeWidth={3}
                           />
                           <path
                             d={d}
@@ -688,6 +839,28 @@ export function StoryGraph({
                               y={-labelHitHeight / 2}
                             />
                             <rect
+                              className="sf-graph-focus-outer"
+                              fill="none"
+                              height={26}
+                              rx={9}
+                              stroke="var(--color-background)"
+                              strokeWidth={5}
+                              width={labelWidth + 6}
+                              x={-labelWidth / 2 - 3}
+                              y={-13}
+                            />
+                            <rect
+                              className="sf-graph-focus-inner"
+                              fill="none"
+                              height={26}
+                              rx={9}
+                              stroke="var(--color-primary)"
+                              strokeWidth={2.25}
+                              width={labelWidth + 6}
+                              x={-labelWidth / 2 - 3}
+                              y={-13}
+                            />
+                            <rect
                               fill="var(--color-background)"
                               height={20}
                               rx={6}
@@ -703,7 +876,7 @@ export function StoryGraph({
                               fontSize={10.5}
                               textAnchor="middle"
                             >
-                              {rel.type || "关联"}
+                              {relType}
                             </text>
                           </g>
                         </g>
@@ -721,14 +894,60 @@ export function StoryGraph({
                       const isConnectSource = connectFromId === entity.id;
                       const isLive = (touched?.kind === "entity" && touched.id === entity.id) || (running && target?.kind === "entity" && target.id === entity.id);
                       const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
+                      const nodeItemId = `node:${entity.id}`;
+                      const nodeName = entity.name || entity.id;
+                      const nodeType = entity.type || "实体";
+                      const connectHint = isConnectSource
+                        ? "，当前连线起点"
+                        : connectFromId
+                          ? "，按 Enter 或空格完成连线"
+                          : "";
 
                       return (
                         <g
-                          className="cursor-pointer transition-opacity"
+                          aria-label={`${nodeName}，类型：${nodeType}，${degree} 条关系${connectHint}`}
+                          aria-pressed={isSelected}
+                          className="sf-graph-item cursor-pointer transition-opacity"
                           key={entity.id}
                           onClick={(event) => {
                             event.stopPropagation();
                             handleNodeClick(entity.id);
+                          }}
+                          onFocus={() => graphRoving.setActiveId(nodeItemId)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              handleNodeClick(entity.id);
+                              return;
+                            }
+                            if (event.shiftKey && isSelected) {
+                              if (event.key === "ArrowUp") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                nudgeNode(entity.id, 0, -NODE_NUDGE_STEP);
+                                return;
+                              }
+                              if (event.key === "ArrowDown") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                nudgeNode(entity.id, 0, NODE_NUDGE_STEP);
+                                return;
+                              }
+                              if (event.key === "ArrowLeft") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                nudgeNode(entity.id, -NODE_NUDGE_STEP, 0);
+                                return;
+                              }
+                              if (event.key === "ArrowRight") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                nudgeNode(entity.id, NODE_NUDGE_STEP, 0);
+                                return;
+                              }
+                            }
+                            graphRoving.handleKeyDown(nodeItemId, event);
                           }}
                           onPointerDown={(event) => {
                             event.stopPropagation();
@@ -737,8 +956,26 @@ export function StoryGraph({
                           onPointerEnter={() => setHoveredEntityId(entity.id)}
                           onPointerLeave={() => setHoveredEntityId((cur) => (cur === entity.id ? null : cur))}
                           opacity={dimmed ? 0.2 : 1}
+                          ref={graphRoving.registerItem(nodeItemId)}
+                          role="button"
+                          tabIndex={graphRoving.getTabIndex(nodeItemId)}
                           transform={`translate(${pos.x} ${pos.y})`}
                         >
+                          <circle
+                            className="sf-graph-focus-outer"
+                            fill="none"
+                            r={radius + 4.5}
+                            stroke="var(--color-background)"
+                            strokeWidth={4.5}
+                          />
+                          <circle
+                            className="sf-graph-focus-inner"
+                            fill="none"
+                            r={radius + 4.5}
+                            stroke="var(--color-primary)"
+                            strokeWidth={2}
+                          />
+
                           {isLive ? (
                             <circle
                               className="sf-live-ring"
@@ -775,7 +1012,7 @@ export function StoryGraph({
                             textAnchor="middle"
                             y={radius + 7}
                           >
-                            {entity.name || entity.id}
+                            {nodeName}
                           </text>
                           <text
                             dominantBaseline="hanging"
@@ -793,30 +1030,83 @@ export function StoryGraph({
                   </g>
                 </svg>
 
-                {/* Zoom controls overlay */}
-                <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md">
-                  <Button
-                    aria-label="缩小"
-                    onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    −
-                  </Button>
-                  <span className="w-10 text-center font-mono text-xs text-foreground-muted">
-                    {Math.round(zoom * 100)}%
-                  </span>
-                  <Button
-                    aria-label="放大"
-                    onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    +
-                  </Button>
-                </div>
+                {/* Canvas pan and zoom controls overlay */}
+                <Toolbar
+                  aria-label="画布控制"
+                  className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md"
+                >
+                  <ToolbarGroup aria-label="平移画布" className="gap-0.5">
+                    <ToolbarButton
+                      aria-label="向左平移画布"
+                      onClick={() => panCanvas(PAN_STEP, 0)}
+                      render={
+                        <Button size="icon-sm" title="向左平移画布" type="button" variant="ghost">
+                          <ArrowLeft />
+                        </Button>
+                      }
+                    />
+                    <ToolbarButton
+                      aria-label="向上平移画布"
+                      onClick={() => panCanvas(0, PAN_STEP)}
+                      render={
+                        <Button size="icon-sm" title="向上平移画布" type="button" variant="ghost">
+                          <ArrowUp />
+                        </Button>
+                      }
+                    />
+                    <ToolbarButton
+                      aria-label="向下平移画布"
+                      onClick={() => panCanvas(0, -PAN_STEP)}
+                      render={
+                        <Button size="icon-sm" title="向下平移画布" type="button" variant="ghost">
+                          <ArrowDown />
+                        </Button>
+                      }
+                    />
+                    <ToolbarButton
+                      aria-label="向右平移画布"
+                      onClick={() => panCanvas(-PAN_STEP, 0)}
+                      render={
+                        <Button size="icon-sm" title="向右平移画布" type="button" variant="ghost">
+                          <ArrowRight />
+                        </Button>
+                      }
+                    />
+                    <ToolbarButton
+                      aria-label="重置画布视图"
+                      onClick={resetLayout}
+                      render={
+                        <Button size="icon-sm" title="重置视图" type="button" variant="ghost">
+                          <Focus2 />
+                        </Button>
+                      }
+                    />
+                  </ToolbarGroup>
+                  <ToolbarSeparator orientation="vertical" />
+                  <ToolbarGroup aria-label="缩放画布" className="items-center gap-0.5">
+                    <ToolbarButton
+                      aria-label="缩小"
+                      onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+                      render={
+                        <Button size="icon-sm" title="缩小" type="button" variant="ghost">
+                          <Minus />
+                        </Button>
+                      }
+                    />
+                    <span className="w-10 text-center font-mono text-xs text-foreground-muted">
+                      {Math.round(zoom * 100)}%
+                    </span>
+                    <ToolbarButton
+                      aria-label="放大"
+                      onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
+                      render={
+                        <Button size="icon-sm" title="放大" type="button" variant="ghost">
+                          <Plus />
+                        </Button>
+                      }
+                    />
+                  </ToolbarGroup>
+                </Toolbar>
               </>
             )}
           </div>
@@ -831,19 +1121,16 @@ export function StoryGraph({
                   const active = selectedEntityId === entity.id;
                   const propCount = Object.keys(entity.properties ?? {}).length;
                   return (
-                    <button
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
-                        active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
-                      }`}
+                    <SelectableRowButton
                       key={entity.id}
                       onClick={() => {
                         onSelectRelation(null);
                         onSelectEntity(entity.id);
                       }}
-                      type="button"
+                      selected={active}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
-                        <span className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
+                        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-medium text-foreground-intense">
                             {entity.name || entity.id}
@@ -856,7 +1143,7 @@ export function StoryGraph({
                       <span className="shrink-0 font-mono text-xs text-foreground-muted">
                         {propCount} 属性
                       </span>
-                    </button>
+                    </SelectableRowButton>
                   );
                 })}
               </div>
@@ -871,16 +1158,14 @@ export function StoryGraph({
                   visibleRelations.map((rel) => {
                     const active = selectedRelationId === rel.id;
                     return (
-                      <button
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                          active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
-                        }`}
+                      <SelectableRowButton
+                        className="text-xs"
                         key={rel.id}
                         onClick={() => {
                           onSelectEntity(null);
                           onSelectRelation(rel.id);
                         }}
-                        type="button"
+                        selected={active}
                       >
                         <span className="truncate font-medium text-foreground">
                           {getEntityLabel(screenplay.entities, rel.from)}
@@ -891,7 +1176,7 @@ export function StoryGraph({
                         <span className="truncate font-medium text-foreground">
                           {getEntityLabel(screenplay.entities, rel.to)}
                         </span>
-                      </button>
+                      </SelectableRowButton>
                     );
                   })
                 )}
@@ -1060,11 +1345,66 @@ export function StoryGraph({
                   );
                 })()}
 
+                {viewMode === "graph" && positions[selectedEntity.id] ? (
+                  <>
+                    <Separator />
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground-muted">节点位置</span>
+                        <span className="font-mono text-xs text-foreground-muted">
+                          X {Math.round(positions[selectedEntity.id].x)} · Y {Math.round(positions[selectedEntity.id].y)}
+                        </span>
+                      </div>
+                      <Toolbar
+                        aria-label="微调节点位置"
+                        className="w-full justify-between border-border bg-background-muted"
+                      >
+                        <ToolbarButton
+                          aria-label="向左微调节点"
+                          onClick={() => nudgeNode(selectedEntity.id, -NODE_NUDGE_STEP, 0)}
+                          render={
+                            <Button size="icon-sm" title="向左微调" type="button" variant="ghost">
+                              <ArrowLeft />
+                            </Button>
+                          }
+                        />
+                        <ToolbarButton
+                          aria-label="向上微调节点"
+                          onClick={() => nudgeNode(selectedEntity.id, 0, -NODE_NUDGE_STEP)}
+                          render={
+                            <Button size="icon-sm" title="向上微调" type="button" variant="ghost">
+                              <ArrowUp />
+                            </Button>
+                          }
+                        />
+                        <ToolbarButton
+                          aria-label="向下微调节点"
+                          onClick={() => nudgeNode(selectedEntity.id, 0, NODE_NUDGE_STEP)}
+                          render={
+                            <Button size="icon-sm" title="向下微调" type="button" variant="ghost">
+                              <ArrowDown />
+                            </Button>
+                          }
+                        />
+                        <ToolbarButton
+                          aria-label="向右微调节点"
+                          onClick={() => nudgeNode(selectedEntity.id, NODE_NUDGE_STEP, 0)}
+                          render={
+                            <Button size="icon-sm" title="向右微调" type="button" variant="ghost">
+                              <ArrowRight />
+                            </Button>
+                          }
+                        />
+                      </Toolbar>
+                    </div>
+                  </>
+                ) : null}
+
                 <Separator />
 
                 <Button
                   className="w-full text-error-emphasis hover:bg-error-soft"
-                  onClick={() => removeEntity(selectedEntity.id)}
+                  onClick={() => requestDeleteEntity(selectedEntity.id)}
                   size="sm"
                   type="button"
                   variant="ghost"
@@ -1174,7 +1514,7 @@ export function StoryGraph({
 
                 <Button
                   className="w-full text-error-emphasis hover:bg-error-soft"
-                  onClick={() => removeRelation(selectedRelation.id)}
+                  onClick={() => requestDeleteRelation(selectedRelation.id)}
                   size="sm"
                   type="button"
                   variant="ghost"
@@ -1188,6 +1528,40 @@ export function StoryGraph({
         </aside>
         ) : null}
       </div>
+
+      <AlertDialog
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        open={Boolean(pendingDelete)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingDelete?.kind === "entity" ? "确认删除实体？" : "确认删除关系？"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete?.kind === "entity"
+                ? `将删除实体「${pendingDelete.label}」及其关联关系，此操作可通过撤销恢复。`
+                : pendingDelete
+                  ? `将删除关系「${pendingDelete.label}」，此操作可通过撤销恢复。`
+                  : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose
+              render={
+                <Button type="button" variant="outline">
+                  取消
+                </Button>
+              }
+            />
+            <Button onClick={confirmDelete} type="button" variant="destructive">
+              确认删除
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

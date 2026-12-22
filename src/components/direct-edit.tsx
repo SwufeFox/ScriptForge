@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, memo, useContext, useEffect, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Sparkles } from "@appica/icons-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@appica/ui-react/tooltip";
@@ -23,10 +23,27 @@ export function useDirection() {
   return value;
 }
 
-export function DirectEdit({ target, label, compact }: { target: AgentTarget; label: string; compact?: boolean }) {
+export function DirectEdit({
+  target,
+  label,
+  compact,
+  buttonRef,
+  tabIndex,
+  onFocus,
+  onKeyDown,
+}: {
+  target: AgentTarget;
+  label: string;
+  compact?: boolean;
+  buttonRef?: (node: HTMLButtonElement | null) => void;
+  tabIndex?: number;
+  onFocus?: () => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLButtonElement>) => void;
+}) {
   const { aim, running } = useDirection();
-  const button = <Button type="button" aria-label={label} size={compact ? "icon-sm" : "sm"} variant="ghost"
-    className="direct-action" disabled={running} onClick={event => { event.stopPropagation(); aim(target); }}>
+  const button = <Button ref={buttonRef} type="button" aria-label={label} size={compact ? "icon-sm" : "sm"} variant="ghost"
+    className="direct-action" disabled={running} tabIndex={tabIndex} onFocus={onFocus} onKeyDown={onKeyDown}
+    onClick={event => { event.stopPropagation(); aim(target); }}>
     <Sparkles />{!compact && <span>{label}</span>}
   </Button>;
   return compact ? <Tooltip><TooltipTrigger render={button} /><TooltipContent>{label}</TooltipContent></Tooltip> : button;
@@ -69,7 +86,7 @@ function sourceRange(raw: string, book: Manuscript, chapter: number, range: Rang
   }
 }
 
-export function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
+export const SelectionAction = memo(function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
   const { aim, running } = useDirection();
   const [bubble, setBubble] = useState<{ left: number; top: number; target: AgentTarget }>();
   useEffect(() => {
@@ -138,4 +155,4 @@ export function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
     onPointerDown={e => e.preventDefault()} onClick={() => { aim(bubble.target); setBubble(undefined); }}>
     <Sparkles data-icon="start" />交给助手
   </Button>;
-}
+});

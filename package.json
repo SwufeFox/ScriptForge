@@ -7,6 +7,7 @@
     "prebuild": "npm run verify:deps",
     "build": "next build",
     "start": "next start",
+    "test": "node --experimental-strip-types --import ./tests/ts-loader.mjs --test tests/*.test.ts",
     "verify:deps": "node scripts/verify-pinned-deps.mjs",
     "cf:build": "opennextjs-cloudflare build",
     "cf:deploy": "opennextjs-cloudflare deploy",

@@ -46,6 +46,130 @@ import { DirectEdit, useDirection } from "./direct-edit";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 import { Toggle } from "@appica/ui-react/toggle";
 import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
+import { useRovingFocus } from "../lib/use-roving-focus";
+
+const BEAT_ACTION_IDS = ["direct-edit", "edit", "move-up", "move-down", "remove"] as const;
+
+interface BeatActionsToolbarProps {
+  sceneId: string;
+  sceneTitle: string;
+  beat: ScreenplayBeat;
+  index: number;
+  totalBeats: number;
+  isEditing: boolean;
+  running: boolean;
+  editButtonRef: (node: HTMLButtonElement | null) => void;
+  onToggleEdit: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onRemove: () => void;
+}
+
+function BeatActionsToolbar({
+  sceneId,
+  sceneTitle,
+  beat,
+  index,
+  totalBeats,
+  isEditing,
+  running,
+  editButtonRef,
+  onToggleEdit,
+  onMoveUp,
+  onMoveDown,
+  onRemove,
+}: BeatActionsToolbarProps) {
+  const roving = useRovingFocus<HTMLButtonElement>({
+    items: BEAT_ACTION_IDS,
+    preferredId: "edit",
+    orientation: "horizontal",
+  });
+
+  return (
+    <Toolbar
+      aria-label="片段操作"
+      className={`beat-actions ${isEditing ? "is-editing" : ""}`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <DirectEdit
+        buttonRef={roving.registerItem("direct-edit")}
+        compact
+        label={`让助手修改第 ${index + 1} 个片段`}
+        onFocus={() => roving.setActiveId("direct-edit")}
+        onKeyDown={(event) => roving.handleKeyDown("direct-edit", event)}
+        tabIndex={roving.getTabIndex("direct-edit")}
+        target={{
+          kind: "beat",
+          id: sceneId,
+          beat: index,
+          label: `${BEAT_TYPE_LABEL[beat.type]} ${index + 1} · ${sceneTitle}`,
+          excerpt: beat.content,
+        }}
+      />
+      <ToolbarButton
+        aria-label="编辑片段"
+        aria-pressed={isEditing}
+        className="beat-edit-action"
+        disabled={running}
+        onClick={onToggleEdit}
+        onFocus={() => roving.setActiveId("edit")}
+        onKeyDown={(event) => roving.handleKeyDown("edit", event)}
+        ref={(node) => {
+          roving.registerItem("edit")(node);
+          editButtonRef(node);
+        }}
+        render={
+          <Button size="icon-sm" type="button" variant="ghost">
+            <Pencil />
+          </Button>
+        }
+        tabIndex={roving.getTabIndex("edit")}
+      />
+      <ToolbarButton
+        aria-label="上移"
+        disabled={index === 0 || running}
+        onClick={onMoveUp}
+        onFocus={() => roving.setActiveId("move-up")}
+        onKeyDown={(event) => roving.handleKeyDown("move-up", event)}
+        ref={roving.registerItem("move-up")}
+        render={
+          <Button size="icon-sm" type="button" variant="ghost">
+            <ArrowUp />
+          </Button>
+        }
+        tabIndex={roving.getTabIndex("move-up")}
+      />
+      <ToolbarButton
+        aria-label="下移"
+        disabled={index === totalBeats - 1 || running}
+        onClick={onMoveDown}
+        onFocus={() => roving.setActiveId("move-down")}
+        onKeyDown={(event) => roving.handleKeyDown("move-down", event)}
+        ref={roving.registerItem("move-down")}
+        render={
+          <Button size="icon-sm" type="button" variant="ghost">
+            <ArrowDown />
+          </Button>
+        }
+        tabIndex={roving.getTabIndex("move-down")}
+      />
+      <ToolbarButton
+        aria-label="移除片段"
+        disabled={running}
+        onClick={onRemove}
+        onFocus={() => roving.setActiveId("remove")}
+        onKeyDown={(event) => roving.handleKeyDown("remove", event)}
+        ref={roving.registerItem("remove")}
+        render={
+          <Button size="icon-sm" type="button" variant="ghost">
+            <Trash />
+          </Button>
+        }
+        tabIndex={roving.getTabIndex("remove")}
+      />
+    </Toolbar>
+  );
+}
 
 interface ScriptStudioProps {
   screenplay: ScreenplayDocument;
@@ -85,6 +209,8 @@ export function ScriptStudio({
     [screenplay.entities],
   );
   const activeButton = useRef<HTMLButtonElement>(null);
+  const beatEditButtonRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
+  const restoreFocusBeatRef = useRef<number | null>(null);
   useEffect(() => {
     const orientation = window.matchMedia("(min-width: 64rem)");
     const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -93,6 +219,13 @@ export function ScriptStudio({
     setEditingBeatIndex(null);
     return () => orientation.removeEventListener("change", reveal);
   }, [currentScene?.id]);
+
+  useEffect(() => {
+    if (editingBeatIndex !== null || restoreFocusBeatRef.current === null) return;
+    const beatIndex = restoreFocusBeatRef.current;
+    restoreFocusBeatRef.current = null;
+    beatEditButtonRefs.current.get(beatIndex)?.focus();
+  }, [editingBeatIndex]);
 
   function updateScene(sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) {
     onChange({
@@ -380,13 +513,33 @@ export function ScriptStudio({
                           if (!isEditing && !window.getSelection()?.toString() && !running) setEditingBeatIndex(index);
                         }}
                       >
-                        <Toolbar aria-label="片段操作" className={`beat-actions ${isEditing ? "is-editing" : ""}`} onClick={event => event.stopPropagation()}>
-                          <DirectEdit compact label={`让助手修改第 ${index + 1} 个片段`} target={{ kind: "beat", id: currentScene.id, beat: index,
-                            label: `${BEAT_TYPE_LABEL[beat.type]} ${index + 1} · ${currentScene.title}`, excerpt: beat.content }} />
-                          <ToolbarButton aria-label="上移" disabled={index === 0 || running} onClick={() => moveBeat(index, -1)} render={<Button size="icon-sm" variant="ghost"><ArrowUp /></Button>} />
-                          <ToolbarButton aria-label="下移" disabled={index === currentScene.beats.length - 1 || running} onClick={() => moveBeat(index, 1)} render={<Button size="icon-sm" variant="ghost"><ArrowDown /></Button>} />
-                          <ToolbarButton aria-label="移除片段" disabled={running} onClick={() => removeBeat(index)} render={<Button size="icon-sm" variant="ghost"><Trash /></Button>} />
-                        </Toolbar>
+                        <BeatActionsToolbar
+                          beat={beat}
+                          editButtonRef={(node) => {
+                            if (node) {
+                              beatEditButtonRefs.current.set(index, node);
+                            } else {
+                              beatEditButtonRefs.current.delete(index);
+                            }
+                          }}
+                          index={index}
+                          isEditing={isEditing}
+                          onMoveDown={() => moveBeat(index, 1)}
+                          onMoveUp={() => moveBeat(index, -1)}
+                          onRemove={() => removeBeat(index)}
+                          onToggleEdit={() => {
+                            if (isEditing) {
+                              restoreFocusBeatRef.current = index;
+                              setEditingBeatIndex(null);
+                            } else {
+                              setEditingBeatIndex(index);
+                            }
+                          }}
+                          running={running}
+                          sceneId={currentScene.id}
+                          sceneTitle={currentScene.title}
+                          totalBeats={currentScene.beats.length}
+                        />
 
                         {isEditing ? (
                           <div className="space-y-2.5 pt-1" onClick={(event) => event.stopPropagation()}>
@@ -403,7 +556,7 @@ export function ScriptStudio({
                                 size="sm"
                                 value={beat.type}
                               >
-                                <SelectTrigger className="w-28">
+                                <SelectTrigger aria-label="片段类型" className="w-28">
                                   <SelectValue>{BEAT_TYPE_LABEL[beat.type]}</SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
@@ -425,7 +578,7 @@ export function ScriptStudio({
                                   size="sm"
                                   value={beat.entity_id || null}
                                 >
-                                  <SelectTrigger className="w-40" clearable>
+                                  <SelectTrigger aria-label="说话实体" className="w-40" clearable>
                                     <SelectValue placeholder="说话实体">{getEntityLabel(entityOptions, beat.entity_id) || undefined}</SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
@@ -443,6 +596,14 @@ export function ScriptStudio({
                                 className="w-32"
                                 inputSize="sm"
                                 onChange={(event) => updateBeat(index, { emotion: event.target.value || null })}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    restoreFocusBeatRef.current = index;
+                                    setEditingBeatIndex(null);
+                                  }
+                                }}
                                 placeholder="情绪 / 语气"
                                 value={beat.emotion ?? ""}
                               />
@@ -455,6 +616,9 @@ export function ScriptStudio({
                               onChange={(event) => updateBeat(index, { content: event.target.value })}
                               onKeyDown={(event) => {
                                 if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  restoreFocusBeatRef.current = index;
                                   setEditingBeatIndex(null);
                                 }
                               }}
