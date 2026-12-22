@@ -82,14 +82,27 @@ function asProperties(value: unknown): Properties {
 function emptyState(req: GenerateRequest): AgentState {
   const project = req.project;
   const rawText = req.source.raw_text?.trim() ?? "";
-  const indexed = project?.source.chapters;
-  const reuse = rawText && indexed?.length && indexed.every(c => c.start != null && c.end != null && c.start >= 0 && c.start < c.end && c.end <= rawText.length);
+  const indexed = Array.isArray(project?.source?.chapters) ? project.source.chapters : undefined;
+  const reuse = Boolean(
+    rawText &&
+    indexed?.length &&
+    indexed.every(
+      (c) =>
+        c != null &&
+        typeof c === "object" &&
+        typeof c.start === "number" &&
+        typeof c.end === "number" &&
+        c.start >= 0 &&
+        c.start < c.end &&
+        c.end <= rawText.length,
+    ),
+  );
   return {
     rawText,
-    chapters: reuse ? indexed.map(c => ({ ...c, content: rawText.slice(c.start, c.end).trim() })) : req.source.chapters,
-    entities: project ? structuredClone(project.entities) : [],
-    relations: project ? structuredClone(project.relations) : [],
-    scenes: project ? structuredClone(project.scenes) : [],
+    chapters: reuse && indexed ? indexed.map((c) => ({ ...c, content: rawText.slice(c.start, c.end).trim() })) : req.source.chapters,
+    entities: project && Array.isArray(project.entities) ? structuredClone(project.entities) : [],
+    relations: project && Array.isArray(project.relations) ? structuredClone(project.relations) : [],
+    scenes: project && Array.isArray(project.scenes) ? structuredClone(project.scenes) : [],
     finished: false,
     summary: "",
   };
@@ -221,8 +234,8 @@ function buildTools(state: AgentState, requireCoverage: boolean, req: GenerateRe
   const ok = (value: unknown) => ({ text: JSON.stringify(value) });
   const fail = (message: string) => ({ text: message, isError: true });
 
-  const conversations = req.context?.conversation ?? [];
-  const revisions = req.context?.revisions ?? [];
+  const conversations = Array.isArray(req.context?.conversation) ? req.context.conversation : [];
+  const revisions = Array.isArray(req.context?.revisions) ? req.context.revisions : [];
   const historyKind = { type: "string", enum: ["conversation", "revision"] };
   const historyTools = [
     tool("search_history", "按关键词检索本作品的会话、操作和修改前后内容。可只查 conversation 或 revision，空关键词列出最近记录。返回编号从 1 起。", {
@@ -233,9 +246,13 @@ function buildTools(state: AgentState, requireCoverage: boolean, req: GenerateRe
       function collect(kind: string, entries: HistoryItem[]) {
         if (args.kind && args.kind !== kind) return;
         entries.forEach((item, index) => {
-          if (!historyMatch(item, query)) return;
-          const title = "changes" in item ? `${item.author === "user" ? "用户" : "助手"} · ${item.title} · ${item.changes[0].path}`
-            : `${item.scope ?? ""} · ${item.request} · ${item.reply}`;
+          if (!item || typeof item !== "object" || !historyMatch(item, query)) return;
+          const firstPath = "changes" in item && Array.isArray(item.changes) && item.changes[0] && typeof item.changes[0].path === "string"
+            ? item.changes[0].path
+            : "";
+          const title = "changes" in item
+            ? `${item.author === "user" ? "用户" : "助手"} · ${asString(item.title)}${firstPath ? ` · ${firstPath}` : ""}`
+            : `${asString(item.scope)} · ${asString(item.request)} · ${asString(item.reply)}`;
           matches.push({ kind, number: index + 1, time: item.time, title: title.slice(0, 180) });
         });
       }
@@ -816,7 +833,8 @@ function buildTools(state: AgentState, requireCoverage: boolean, req: GenerateRe
 }
 
 function buildTask(req: GenerateRequest, state: AgentState) {
-  const { style, audience, notes } = req.adaptation;
+  const { style, audience } = req.adaptation;
+  const notes = Array.isArray(req.adaptation.notes) ? req.adaptation.notes : [];
   const source = state.chapters.length
     ? state.chapters.some(c => c.content) ? `已索引 ${state.chapters.length} 章，可检索正文。` : "只有剧本和目录，请基于已有剧本修改，不推测原文。"
     : `原文 ${state.rawText.length} 字符，尚未划分章节。`;
@@ -825,9 +843,14 @@ function buildTask(req: GenerateRequest, state: AgentState) {
   const target = req.context?.target;
   const object = target?.kind === "entity" ? state.entities.find(e => e.id === target.id)
     : target?.kind === "relation" ? state.relations.find(r => r.id === target.id)
-    : target?.kind === "beat" && target.beat != null ? scene?.beats[target.beat] : undefined;
-  const history = req.context?.conversation?.slice(-3).map(pair =>
-    `历史（${pair.state ?? "已完成"}）${pair.scope ?? ""} · 用户：${pair.request.slice(0, 600)}\n编剧：${pair.reply.slice(0, 600)}`).join("\n") ?? "";
+    : target?.kind === "beat" && target.beat != null && Array.isArray(scene?.beats) ? scene.beats[target.beat] : undefined;
+  const conversation = Array.isArray(req.context?.conversation) ? req.context.conversation : [];
+  const history = conversation
+    .slice(-3)
+    .filter((pair): pair is NonNullable<typeof pair> => Boolean(pair && typeof pair === "object"))
+    .map(pair =>
+      `历史（${pair.state ?? "已完成"}）${pair.scope ?? ""} · 用户：${asString(pair.request).slice(0, 600)}\n编剧：${asString(pair.reply).slice(0, 600)}`)
+    .join("\n");
   return [
     `《${req.source.title}》 ${req.source.author || ""}`, source, `${style} ${audience}`, notes.join("\n"), history,
     focus && `正在阅读：索引 ${focus.index}《${focus.title}》`,
@@ -978,7 +1001,7 @@ export function buildScreenplayDocument(
     adaptation: {
       style: req.adaptation.style,
       audience: req.adaptation.audience || undefined,
-      notes: req.adaptation.notes.length || !req.project || req.project.adaptation.notes ? req.adaptation.notes : undefined,
+      notes: req.adaptation.notes.length || !req.project || req.project.adaptation?.notes ? req.adaptation.notes : undefined,
     },
     entities: structuredClone(draft.entities),
     relations: structuredClone(draft.relations),
@@ -992,8 +1015,12 @@ export async function runScreenplayAgent(
 ): Promise<AgentRunResult> {
   const state = emptyState(req);
   const fuelBudget = options.fuelBudget ?? createFuelBudget();
-  const previous = new Map(req.project?.source.chapters.map(c => [c.index, c]));
-  const covered = new Set(state.scenes.flatMap(s => s.source_chapters));
+  const previous = new Map(
+    (Array.isArray(req.project?.source?.chapters) ? req.project.source.chapters : [])
+      .filter((c): c is NonNullable<typeof c> => Boolean(c && typeof c === "object" && typeof c.index === "number"))
+      .map(c => [c.index, c]),
+  );
+  const covered = new Set(state.scenes.flatMap(s => (s && Array.isArray(s.source_chapters) ? s.source_chapters : [])));
   for (const chapter of state.chapters) {
     const saved = previous.get(chapter.index);
     if (saved?.adaptation === null && !covered.has(chapter.index)) {

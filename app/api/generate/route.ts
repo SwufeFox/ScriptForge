@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { RequestValidationError } from "@/server/errors";
 import { GenerationError, generateScreenplay } from "@/server/generate";
 import { getRequestLimits } from "@/server/limits";
 import { readJsonBodyWithLimit, readRequest } from "@/server/request-validation";
@@ -29,9 +30,13 @@ export async function POST(request: Request) {
     const rawBody = await readJsonBodyWithLimit(request, limits.maxRequestBodyBytes);
     req = readRequest(rawBody, limits);
   } catch (error) {
-    const status = error instanceof GenerationError ? error.status : 400;
-    const message = error instanceof Error ? error.message : "请求体无效";
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof RequestValidationError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof GenerationError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: "请求体无效" }, { status: 400 });
   }
 
   const wantsStream = request.headers.get("accept")?.includes("text/event-stream") ?? false;
@@ -44,7 +49,7 @@ export async function POST(request: Request) {
     } catch (error) {
       const resolved = timeout.isTimedOut() ? timeout.error : error;
       const status = resolved instanceof GenerationError ? resolved.status : 500;
-      const message = resolved instanceof Error ? resolved.message : "生成失败";
+      const message = resolved instanceof GenerationError ? resolved.message : "生成失败";
       console.error("generate failed", resolved);
       return NextResponse.json({ error: message }, { status });
     } finally {
@@ -64,10 +69,13 @@ export async function POST(request: Request) {
       void generateScreenplay(req, { signal, onEvent: send })
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
+          const resolved = timeout.isTimedOut() ? timeout.error : error;
+          console.error("generate stream failed", resolved);
           if (timeout.isTimedOut() && !cancelled.signal.aborted && !request.signal.aborted) {
             send({ type: "error", message: timeout.error.message });
           } else if (!signal.aborted) {
-            send({ type: "error", message: error instanceof Error ? error.message : "生成失败" });
+            const message = error instanceof GenerationError ? error.message : "生成失败";
+            send({ type: "error", message });
           }
         })
         .finally(() => {

@@ -30,6 +30,7 @@ export async function generateScreenplay(
     if (error instanceof Error && error.name === "AbortError") {
       throw new GenerationError("已停止生成", 499);
     }
-    throw new GenerationError(error instanceof Error ? error.message : "Agent 运行失败", 502);
+    console.error("generateScreenplay unexpected error", error);
+    throw new GenerationError("Agent 运行失败", 502);
   }
 }
