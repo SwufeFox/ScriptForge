@@ -10,14 +10,17 @@ import { DirectEdit, useDirection } from "./direct-edit";
 import { StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
 import { ArrowRight, Check, ChevronLeft, ChevronRight, List, Search, TextSize, X } from "@appica/icons-react";
-import { Converter } from "opencc-js/t2cn";
+import {
+  filterChapters,
+  findHighlightRange,
+  getCachedSimplifier,
+  getSearchCorpus,
+  loadSimplifier,
+  searchable,
+  type Simplifier,
+} from "../lib/book-search";
 import { chapterHeading, paragraphs, type Manuscript } from "../lib/manuscript";
 import type { SourceChapterInput } from "../types/api";
-
-const simplify = Converter({ from: "tw", to: "cn" });
-function searchable(text: string) {
-  return simplify(text).toLowerCase().replace(/\s/g, "");
-}
 
 interface BookReaderProps {
   book: Manuscript;
@@ -30,9 +33,11 @@ interface BookReaderProps {
   quote: string;
 }
 
-function Directory({ chapters, index, onPick, covered, reviews, query, onQuery }: {
+function Directory({ visible, searching, totalCount, index, onPick, covered, reviews, query, onQuery }: {
   reviews: BookReaderProps["reviews"];
-  chapters: SourceChapterInput[];
+  visible: SourceChapterInput[];
+  searching: boolean;
+  totalCount: number;
   index: number;
   onPick: (index: number) => void;
   covered: Set<number>;
@@ -40,16 +45,12 @@ function Directory({ chapters, index, onPick, covered, reviews, query, onQuery }
   onQuery: (text: string) => void;
 }) {
   const { reading } = useDirection();
-  const needle = searchable(useDeferredValue(query));
   const active = useRef<HTMLButtonElement>(null);
-  const searching = Boolean(needle);
-  const corpus = useMemo(() => searching ? chapters.map(c => searchable(c.title + c.content)) : [], [chapters, searching]);
-  const visible = useMemo(() => searching ? chapters.filter((_, i) => corpus[i].includes(needle)) : chapters, [chapters, corpus, needle, searching]);
   useEffect(() => { active.current?.scrollIntoView({ block: "nearest" }); }, [index, visible]);
   return <nav className="directory" aria-label="章节目录">
     <div className="flex items-baseline justify-between px-2">
       <h2 className="font-semibold text-foreground-intense">目录</h2>
-      <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searching ? `找到 ${visible.length} 篇` : `共 ${chapters.length} 篇`}</StatusRegion>
+      <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searching ? `找到 ${visible.length} 篇` : `共 ${totalCount} 篇`}</StatusRegion>
     </div>
     <Input aria-label="搜索回目或正文" className="book-search" inputSize="sm" value={query} onChange={event => onQuery(event.target.value)}
       startSlot={<Search />} endSlot={query ? <Button size="icon-sm" variant="ghost" aria-label="清除搜索" onClick={() => onQuery("")}><X /></Button> : undefined}
@@ -75,15 +76,14 @@ function Directory({ chapters, index, onPick, covered, reviews, query, onQuery }
   </nav>;
 }
 
-function chapterText(line: string, term: string) {
+function chapterText(line: string, term: string, simplify: Simplifier | null) {
   if (!term) return line;
-  const text = searchable(line);
+  const text = searchable(line, simplify);
   const start = text.indexOf(term);
   if (start < 0) return line;
-  const match = Array.from(line.matchAll(/\S/g));
-  const a = match[start]?.index;
-  const b = match[start + term.length - 1]?.index;
-  if (a === undefined || b === undefined) return line;
+  const range = findHighlightRange(line, start, term.length);
+  if (!range) return line;
+  const [a, b] = range;
   return <>{line.slice(0, a)}<mark>{line.slice(a, b + 1)}</mark>{line.slice(b + 1)}</>;
 }
 
@@ -91,12 +91,33 @@ export function BookReader({ book, title, author, index, onIndex, covered, revie
   const [drawer, setDrawer] = useState(false);
   const [query, setQuery] = useState(quote);
   const [font, setFont] = useState(18);
+  const [simplify, setSimplify] = useState<Simplifier | null>(() => getCachedSimplifier());
   const article = useRef<HTMLDivElement>(null);
   const current = book.chapters[index - 1] ?? book.chapters[0];
   const heading = chapterHeading(current.title);
-  const term = searchable(useDeferredValue(query));
+  const deferredQuery = useDeferredValue(query);
+  const hasQuery = Boolean(query.replace(/\s/g, ""));
+  useEffect(() => {
+    if (!hasQuery || simplify) return;
+    let cancelled = false;
+    void loadSimplifier().then(
+      converter => { if (!cancelled) setSimplify(() => converter); },
+      () => {},
+    );
+    return () => { cancelled = true; };
+  }, [hasQuery, simplify]);
+  const term = useMemo(() => searchable(deferredQuery, simplify), [deferredQuery, simplify]);
+  const searching = Boolean(term);
+  const corpus = useMemo(
+    () => (searching ? getSearchCorpus(book.chapters, simplify) : null),
+    [book.chapters, searching, simplify],
+  );
+  const visible = useMemo(
+    () => (searching && corpus ? filterChapters(book.chapters, corpus, term) : book.chapters),
+    [book.chapters, corpus, searching, term],
+  );
   const lines = useMemo(() => paragraphs(current.content), [current]);
-  const content = useMemo(() => lines.map((line, i) => <p key={i}>{chapterText(line, term)}</p>), [lines, term]);
+  const content = useMemo(() => lines.map((line, i) => <p key={i}>{chapterText(line, term, simplify)}</p>), [lines, term, simplify]);
   const multiple = book.chapters.length > 1;
   useEffect(() => {
     const el = article.current;
@@ -104,12 +125,12 @@ export function BookReader({ book, title, author, index, onIndex, covered, revie
     const match = el.querySelector("mark");
     if (match) match.scrollIntoView({ block: "center" });
     else el.scrollTop = 0;
-  }, [index, term]);
+  }, [index, term, simplify]);
   function pick(next: number) {
     onIndex(next);
     setDrawer(false);
   }
-  const directory = <Directory chapters={book.chapters} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} />;
+  const directory = <Directory visible={visible} searching={searching} totalCount={book.chapters.length} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} />;
   return <div className="reading-room">
     <aside className="book-sidebar">{directory}</aside>
     <Drawer side="left" open={drawer} onOpenChange={setDrawer}>

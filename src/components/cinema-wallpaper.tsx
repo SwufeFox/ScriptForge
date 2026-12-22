@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+
+interface CinemaWallpaperProps {
+  paused?: boolean;
+}
 
 interface HarborLight {
   x: number;
@@ -30,16 +34,41 @@ interface MistMote {
   phase: number;
 }
 
-export function CinemaWallpaper() {
+export function CinemaWallpaper({ paused = false }: CinemaWallpaperProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+  useEffect(() => {
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncMotion = () => setPrefersReducedMotion(motionQuery.matches);
+    syncMotion();
+    motionQuery.addEventListener("change", syncMotion);
+    return () => motionQuery.removeEventListener("change", syncMotion);
+  }, []);
+
+  const effectivePaused = paused || prefersReducedMotion;
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
 
-    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (motionQuery.matches) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d") ?? null;
+
+    const resetVisualState = () => {
+      root.style.setProperty("--px", "0");
+      root.style.setProperty("--py", "0");
+      if (canvas && ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    };
+
+    if (effectivePaused) {
+      resetVisualState();
+      return;
+    }
 
     let targetX = 0;
     let targetY = 0;
@@ -64,8 +93,6 @@ export function CinemaWallpaper() {
     document.addEventListener("mouseleave", onPointerLeave, { passive: true });
 
     // Subtle windblown sea-spray motes on a lightweight DPR-capped canvas
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d") ?? null;
     let width = 0;
     let height = 0;
     const motes: MistMote[] = [];
@@ -144,11 +171,12 @@ export function CinemaWallpaper() {
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("mouseleave", onPointerLeave);
       window.removeEventListener("resize", resizeCanvas);
+      resetVisualState();
     };
-  }, []);
+  }, [effectivePaused]);
 
   return (
-    <div ref={rootRef} className="cinema-art" aria-hidden="true">
+    <div ref={rootRef} className="cinema-art" data-motion-paused={effectivePaused ? "true" : undefined} aria-hidden="true">
       <div className="cinema-stage">
         {/* Layer 1: Clean inpainted twilight ocean, cliffs, harbor & sky */}
         <div className="cinema-layer cinema-bg-layer">

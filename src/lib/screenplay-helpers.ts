@@ -52,17 +52,54 @@ const TYPE_STYLES: TypeVisualStyle[] = [
   },
 ];
 
+function hashEntityTypeStyle(type: string): TypeVisualStyle {
+  let hash = 0;
+  for (let i = 0; i < type.length; i++) {
+    hash = (hash * 31 + type.charCodeAt(i)) | 0;
+  }
+  return TYPE_STYLES[Math.abs(hash) % TYPE_STYLES.length];
+}
+
+export interface EntityPreviewIndex {
+  entitiesById: Map<string, ScreenplayEntity>;
+  typeStylesByType: Map<string, TypeVisualStyle>;
+}
+
+export function createEntityPreviewIndex(entities: ScreenplayEntity[]): EntityPreviewIndex {
+  const entitiesById = new Map<string, ScreenplayEntity>();
+  const typeStylesByType = new Map<string, TypeVisualStyle>();
+  let uniqueTypeCount = 0;
+
+  for (const entity of entities) {
+    if (!entitiesById.has(entity.id)) {
+      entitiesById.set(entity.id, entity);
+    }
+    const trimmedType = entity.type.trim();
+    if (trimmedType && !typeStylesByType.has(trimmedType)) {
+      typeStylesByType.set(trimmedType, TYPE_STYLES[uniqueTypeCount % TYPE_STYLES.length]);
+      uniqueTypeCount++;
+    }
+  }
+
+  return { entitiesById, typeStylesByType };
+}
+
+export function getIndexedEntityTypeStyle(type: string, index: EntityPreviewIndex): TypeVisualStyle {
+  const trimmed = type.trim();
+  if (trimmed) {
+    const style = index.typeStylesByType.get(trimmed);
+    if (style) return style;
+  }
+  return hashEntityTypeStyle(type);
+}
+
 export function getEntityTypeStyle(type: string, allTypes: string[]): TypeVisualStyle {
   const unique = Array.from(new Set(allTypes.map((item) => item.trim()).filter(Boolean)));
   const index = unique.indexOf(type.trim());
   if (index >= 0) {
     return TYPE_STYLES[index % TYPE_STYLES.length];
   }
-  let hash = 0;
-  for (let i = 0; i < type.length; i++) {
-    hash = (hash * 31 + type.charCodeAt(i)) | 0;
-  }
-  return TYPE_STYLES[Math.abs(hash) % TYPE_STYLES.length];
+  return hashEntityTypeStyle(type);
 }
 
 export function nextId(prefix: string, existing: string[], width = 0): string {
