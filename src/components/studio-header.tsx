@@ -4,8 +4,8 @@ import { memo, type RefObject } from "react";
 import { Button } from "@appica/ui-react/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
 import { useTheme } from "@appica/ui-react/hooks/use-theme";
-import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
 import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Key, Lock, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
+import { StatusRegion } from "./a11y-primitives";
 import type { StudioTab } from "./result-panel";
 
 interface StudioHeaderProps {
@@ -50,18 +50,39 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
       {title && <span className="truncate border-s border-border-strong ps-3 text-sm font-medium" title={title}>{title}</span>}
     </div>
     {hasScript && <div className="studio-tabs">
-      <Tabs size="sm" value={active} onValueChange={value => onTab(value as StudioTab)} variant="pill">
-        <TabsList aria-label="工作区视图">
-          {hasSource && <TabsTrigger value="source">原文</TabsTrigger>}
-          <TabsTrigger value="script">剧本</TabsTrigger>
-          <TabsTrigger value="graph">关系图谱</TabsTrigger>
-          <TabsTrigger value="text">文本</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <nav aria-label="工作区视图" className="flex w-fit items-center justify-center gap-0.5 rounded-sm bg-background-muted p-0.5">
+        {([
+          ...(hasSource ? [{ value: "source" as const, label: "原文" }] : []),
+          { value: "script" as const, label: "剧本" },
+          { value: "graph" as const, label: "关系图谱" },
+          { value: "text" as const, label: "文本" },
+        ]).map((item) => {
+          const isActive = active === item.value;
+          return (
+            <Button
+              key={item.value}
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-current={isActive ? "page" : undefined}
+              onClick={() => onTab(item.value)}
+              className={
+                isActive
+                  ? "px-3.5 bg-background text-foreground-intense shadow-xs hover:before:bg-transparent"
+                  : "px-3.5 text-foreground-strong hover:text-foreground-intense hover:before:bg-background-subtle"
+              }
+            >
+              {item.label}
+            </Button>
+          );
+        })}
+      </nav>
     </div>}
     <div className="studio-actions">
       {saved === "failed" && <span role="alert" className="text-xs text-error-emphasis">未保存</span>}
-      {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
+      <StatusRegion as="span" className="sr-only xl:not-sr-only xl:me-2 xl:text-xs xl:text-foreground-muted">
+        {saved === "saved" ? "已保存" : null}
+      </StatusRegion>
       {authenticated === false && <Button aria-label="验证访问口令" title="验证访问口令" disabled={running} onClick={onAuth} size="sm" variant="soft"><Lock /><span className="hidden sm:inline">验证口令</span></Button>}
       {title && <Button ref={historyButtonRef} aria-label="历史对话与改动" title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
       <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>

@@ -7,9 +7,10 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-
 import { GradientGlow } from "@appica/ui-react/gradient-glow";
 import { Input } from "@appica/ui-react/input";
 import { Loader } from "@appica/ui-react/loader";
-import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
 import { Textarea } from "@appica/ui-react/textarea";
 import { ArrowBackUp, ArrowRight, ArrowUp, ChevronRight, FileDiff, PlayerStopFilled, Quote, X } from "@appica/icons-react";
+import { StatusRegion } from "./a11y-primitives";
 import type { AgentTarget, Revision } from "../types/api";
 import type { ConversationTurn } from "../features/workspace/storage";
 import type { ScreenplayDocument } from "../types/screenplay";
@@ -109,45 +110,56 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
   }, [tab, search, conversation, revisions, answer, description, edit]);
   return <section ref={historyRef} id={historyPanelId} role="dialog" aria-modal="false" aria-label="历史对话与改动" tabIndex={-1} className="agent-history sf-animate-in">
-    <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
-      <Tabs size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
+    <Tabs className="flex min-h-0 flex-1 flex-col gap-0" size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
         <TabsList aria-label="历史类型"><TabsTrigger value="conversation">对话{search && ` ${turns.length}`}</TabsTrigger><TabsTrigger value="changes">修改{search && ` ${edits.length}`}</TabsTrigger></TabsList>
-      </Tabs>
-      <Input type="search" aria-label="搜索历史" placeholder="搜索历史" value={query} onChange={event => { follow.current = true; setQuery(event.target.value); }} className="ms-auto h-8 min-w-0 max-w-60" />
-      <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={onDismiss}><X /></Button>
-    </div>
-    <div className="agent-log" ref={log} role="log" aria-label={tab === "conversation" ? "对话记录" : "修改记录"} onScroll={event => {
-      const el = event.currentTarget;
-      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
-    }}>
-      {!(tab === "conversation" ? turns : edits).length && <p className="m-auto text-foreground-muted">{search ? "没有匹配的记录" : tab === "conversation" ? "还没有对话" : "还没有修改"}</p>}
-      {tab === "changes" ? edits.map(({ item, i }) => <section className="exchange" key={`edit-${i}-${!!search}`}>
-        <div className="flex items-baseline gap-2"><strong className="text-foreground-intense">{item.author === "user" ? "我" : "助手"}</strong><Timestamp time={item.time} /></div>
-        <p>{item.title}</p><Changes revision={item} searching={!!search} />
-      </section>) : turns.map(({ item: turn, i }) => <section className="exchange" key={i}>
-        <div className="agent-request"><span>{turn.scope}{turn.time && <> · <Timestamp time={turn.time} /></>}</span>{turn.excerpt && <blockquote>{turn.excerpt}</blockquote>}<p>{turn.request}</p></div>
-        {turn.actions.length > 0 && <Collapsible className="agent-steps" defaultOpen={!!search} key={String(!!search)}>
-          <CollapsibleTrigger><ChevronRight className="size-3.5 shrink-0 transition-transform motion-reduce:transition-none" />{turn.actions.length} 项操作</CollapsibleTrigger>
-          <CollapsibleContent><ol>{turn.actions.map((action, index) => <li key={index} data-failed={!action.ok || undefined}>
-            <span>{action.desc}{action.count && <span className="ms-1 text-xs text-foreground-muted">×{action.count}</span>}</span>
-            {action.detail && action.detail !== action.desc && <small>{action.detail}</small>}
-          </li>)}</ol></CollapsibleContent>
-        </Collapsible>}
-        {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
-        {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
-        {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
-        {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
-        {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">
-          <CollapsibleTrigger><FileDiff className="size-4" />涉及 {turn.sceneIds.length} 场戏 <ChevronRight className="ms-auto size-4 transition-transform motion-reduce:transition-none" /></CollapsibleTrigger>
-          <CollapsibleContent>{turn.sceneIds.map(id => {
-            const scene = scenes.get(id);
-            return scene ? <button type="button" key={id} onClick={() => { setOpen(false); inspect(id); }}><span className="truncate">{scene.title}</span><ArrowRight className="size-3.5 shrink-0" /></button> : <span key={id} className="block p-2 text-foreground-muted">场景已移除</span>;
-          })}</CollapsibleContent>
-        </Collapsible>}
-        {!status && i === undoTurn && <Button className="self-start" size="sm" variant="ghost" onClick={undo}><ArrowBackUp />撤回本次改动</Button>}
-        {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => onReedit(turn.request)}>重新编辑</Button>}
-      </section>)}
-    </div>
+        <Input type="search" aria-label="搜索历史" placeholder="搜索历史" value={query} onChange={event => { follow.current = true; setQuery(event.target.value); }} className="ms-auto h-8 min-w-0 max-w-60" />
+        <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={onDismiss}><X /></Button>
+      </div>
+      <TabsContent value="conversation" className="flex min-h-0 flex-1 flex-col">
+        <div className="agent-log flex-1" ref={tab === "conversation" ? log : undefined} role="log" aria-label="对话记录" onScroll={event => {
+          const el = event.currentTarget;
+          follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
+        }}>
+          <StatusRegion as="p" className="m-auto text-foreground-muted">{!turns.length ? (search ? "没有匹配的记录" : "还没有对话") : null}</StatusRegion>
+          {turns.map(({ item: turn, i }) => <section className="exchange" key={i}>
+            <div className="agent-request"><span>{turn.scope}{turn.time && <> · <Timestamp time={turn.time} /></>}</span>{turn.excerpt && <blockquote>{turn.excerpt}</blockquote>}<p>{turn.request}</p></div>
+            {turn.actions.length > 0 && <Collapsible className="agent-steps" defaultOpen={!!search} key={String(!!search)}>
+              <CollapsibleTrigger><ChevronRight className="size-3.5 shrink-0 transition-transform motion-reduce:transition-none" />{turn.actions.length} 项操作</CollapsibleTrigger>
+              <CollapsibleContent><ol>{turn.actions.map((action, index) => <li key={index} data-failed={!action.ok || undefined}>
+                <span>{action.desc}{action.count && <span className="ms-1 text-xs text-foreground-muted">×{action.count}</span>}</span>
+                {action.detail && action.detail !== action.desc && <small>{action.detail}</small>}
+              </li>)}</ol></CollapsibleContent>
+            </Collapsible>}
+            {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
+            {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
+            {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
+            {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
+            {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">
+              <CollapsibleTrigger><FileDiff className="size-4" />涉及 {turn.sceneIds.length} 场戏 <ChevronRight className="ms-auto size-4 transition-transform motion-reduce:transition-none" /></CollapsibleTrigger>
+              <CollapsibleContent>{turn.sceneIds.map(id => {
+                const scene = scenes.get(id);
+                return scene ? <button type="button" key={id} onClick={() => { setOpen(false); inspect(id); }}><span className="truncate">{scene.title}</span><ArrowRight className="size-3.5 shrink-0" /></button> : <span key={id} className="block p-2 text-foreground-muted">场景已移除</span>;
+              })}</CollapsibleContent>
+            </Collapsible>}
+            {!status && i === undoTurn && <Button className="self-start" size="sm" variant="ghost" onClick={undo}><ArrowBackUp />撤回本次改动</Button>}
+            {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => onReedit(turn.request)}>重新编辑</Button>}
+          </section>)}
+        </div>
+      </TabsContent>
+      <TabsContent value="changes" className="flex min-h-0 flex-1 flex-col">
+        <div className="agent-log flex-1" ref={tab === "changes" ? log : undefined} role="log" aria-label="修改记录" onScroll={event => {
+          const el = event.currentTarget;
+          follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
+        }}>
+          <StatusRegion as="p" className="m-auto text-foreground-muted">{!edits.length ? (search ? "没有匹配的记录" : "还没有修改") : null}</StatusRegion>
+          {edits.map(({ item, i }) => <section className="exchange" key={`edit-${i}-${!!search}`}>
+            <div className="flex items-baseline gap-2"><strong className="text-foreground-intense">{item.author === "user" ? "我" : "助手"}</strong><Timestamp time={item.time} /></div>
+            <p>{item.title}</p><Changes revision={item} searching={!!search} />
+          </section>)}
+        </div>
+      </TabsContent>
+    </Tabs>
   </section>;
 }
 
