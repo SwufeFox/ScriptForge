@@ -24,7 +24,6 @@
     "idb-keyval": "^6.3.0",
     "next": "^16.5.2",
     "opencc-js": "^1.4.2",
-    "partial-json": "^0.1.7",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "smol-toml": "^1.9.1",
