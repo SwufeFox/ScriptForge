@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseManuscript } from "@/lib/manuscript";
 import { GenerationError, generateScreenplay } from "@/server/generate";
+import { guardGenerateRequest } from "@/server/request-guard";
 import type { AgentStreamEvent, GenerateRequest } from "@/types/api";
 
 export const runtime = "nodejs";
@@ -56,10 +57,16 @@ function readRequest(body: unknown): GenerateRequest {
 }
 
 export async function POST(request: Request) {
+  const guard = await guardGenerateRequest(request);
+  if (!guard.ok) {
+    return guard.response;
+  }
+
   let req: GenerateRequest;
   try {
     req = readRequest(await request.json());
   } catch (error) {
+    guard.release();
     const message = error instanceof Error ? error.message : "请求体无效";
     return NextResponse.json({ error: message }, { status: 400 });
   }
@@ -72,8 +79,10 @@ export async function POST(request: Request) {
     } catch (error) {
       const status = error instanceof GenerationError ? error.status : 500;
       const message = error instanceof Error ? error.message : "生成失败";
-      console.error("generate failed", error);
+      console.error("generate failed:", message);
       return NextResponse.json({ error: message }, { status });
+    } finally {
+      guard.release();
     }
   }
 
@@ -90,10 +99,14 @@ export async function POST(request: Request) {
         .catch((error: unknown) => {
           if (!signal.aborted) send({ type: "error", message: error instanceof Error ? error.message : "生成失败" });
         })
-        .finally(() => { if (!cancelled.signal.aborted) controller.close(); });
+        .finally(() => {
+          guard.release();
+          if (!cancelled.signal.aborted) controller.close();
+        });
     },
     cancel() {
       cancelled.abort();
+      guard.release();
     },
   });
 
