@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
-import { describe, it, mock } from "node:test";
+import { after, describe, it, mock } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { GenerateRequest, GenerateResponse } from "../src/types/api";
 
@@ -38,6 +38,9 @@ registerHooks({
 });
 
 const { GenerationError } = await import("../src/server/errors");
+const { createSignedToken } = await import("../src/server/auth");
+const TEST_AUTH_SECRET = "test-generate-route-secret";
+const TEST_AUTH_TOKEN = await createSignedToken(TEST_AUTH_SECRET);
 
 function makeValidRequest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -106,6 +109,7 @@ function makeJsonRequest(body: unknown, accept = "application/json"): Request {
     headers: {
       "Content-Type": "application/json",
       Accept: accept,
+      Authorization: `Bearer ${TEST_AUTH_TOKEN}`,
     },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -175,6 +179,11 @@ describe("generateScreenplay error sanitization", () => {
 });
 
 describe("POST /api/generate validation and error sanitization", async () => {
+  const prevAuthSecret = process.env.SCRIPTFORGE_AUTH_SECRET;
+  const prevRateLimitMax = process.env.SCRIPTFORGE_RATE_LIMIT_MAX;
+  process.env.SCRIPTFORGE_AUTH_SECRET = TEST_AUTH_SECRET;
+  process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "100";
+
   let generateBehavior: (req: GenerateRequest) => Promise<GenerateResponse> = async () => sampleResponse;
 
   const generateMock = mock.module(pathToFileURL(path.join(repoRoot, "src/server/generate.ts")).href, {
@@ -185,6 +194,14 @@ describe("POST /api/generate validation and error sanitization", async () => {
   });
 
   const { POST } = await import("../app/api/generate/route");
+
+  after(() => {
+    generateMock.restore();
+    if (prevAuthSecret === undefined) delete process.env.SCRIPTFORGE_AUTH_SECRET;
+    else process.env.SCRIPTFORGE_AUTH_SECRET = prevAuthSecret;
+    if (prevRateLimitMax === undefined) delete process.env.SCRIPTFORGE_RATE_LIMIT_MAX;
+    else process.env.SCRIPTFORGE_RATE_LIMIT_MAX = prevRateLimitMax;
+  });
 
   it("accepts valid requests including optional backward-compatible fields", async () => {
     generateBehavior = async () => sampleResponse;

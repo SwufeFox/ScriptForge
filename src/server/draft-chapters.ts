@@ -5,8 +5,9 @@ import { subjectKey, subjectType } from "./subjects";
 import { findEvidence } from "./evidence";
 import { insertDraftScenes } from "../lib/screenplay-helpers";
 import type { AgentToolHandler, ResponsesWorldOptions } from "./responses-world";
-import { modelSettings, runSession } from "./agent-session";
+import { createFuelBudget, modelSettings, runSession, type FuelBudget } from "./agent-session";
 import { GenerationError, InterruptedResponse } from "./errors";
+import { getRequestLimits } from "./limits";
 
 type Project = Pick<ScreenplayDocument, "entities" | "relations" | "scenes">;
 interface SceneDraft {
@@ -170,13 +171,35 @@ function sceneWriter(project: Project, chapters: SourceChapterInput[]) {
   };
 }
 
-export async function draftChapters(req: GenerateRequest, project: Project, tools: AgentToolHandler[], activity: Pick<ResponsesWorldOptions, "onToolStart" | "onToolEnd" | "onStream">, signal?: AbortSignal, emit?: (event: AgentStreamEvent) => void) {
-  const model = modelSettings();
+export async function draftChapters(
+  req: GenerateRequest,
+  project: Project,
+  tools: AgentToolHandler[],
+  activity: Pick<ResponsesWorldOptions, "onToolStart" | "onToolEnd" | "onStream">,
+  signal?: AbortSignal,
+  emit?: (event: AgentStreamEvent) => void,
+  fuelBudget?: FuelBudget,
+) {
+  const limits = getRequestLimits();
   const covered = new Set(project.scenes.flatMap(s => s.source_chapters));
   const targets = req.chapter_indexes ? new Set(req.chapter_indexes) : null;
   const pending = req.source.chapters.filter(c => !covered.has(c.index) && (targets ? targets.has(c.index) : c.adaptation !== null));
+  if (pending.length > limits.maxDraftPendingChapters) {
+    throw new GenerationError(
+      `单次最多改编 ${limits.maxDraftPendingChapters} 篇未完成章节（当前待改编 ${pending.length} 篇），请分批选择章节改编。`,
+      400,
+    );
+  }
   const size = Math.max(1, Math.min(18000, Math.floor((Number(process.env.AGENT_CONTEXT_WINDOW) || 120000) / 3)));
   const queue = passages(pending, size);
+  if (queue.length > limits.maxDraftBlocks) {
+    throw new GenerationError(
+      `单次改编分块数超过上限（最多 ${limits.maxDraftBlocks} 块，当前 ${queue.length} 块），请减少本次选择的章节数或缩短单章篇幅。`,
+      400,
+    );
+  }
+  const model = modelSettings();
+  const budget = fuelBudget ?? createFuelBudget();
   const write = sceneWriter(project, req.source.chapters);
   const readers = tools.filter(tool => ["read_chapter", "list_chapters", "search_novel", "get_scene", "get_project", "search_history", "read_history"].includes(tool.info.name));
   const trace = { turns: 0, toolCalls: 0, summary: "" };
@@ -187,6 +210,9 @@ export async function draftChapters(req: GenerateRequest, project: Project, tool
   async function worker() {
     for (let block = queue.shift(); block; block = queue.shift()) {
       stop.throwIfAborted();
+      if (budget.left <= 0) {
+        throw new GenerationError("本轮已达到模型调用预算，可从已保存的进度继续。", 422);
+      }
       const remaining = new Set(block.map(c => c.index));
       const text = block.map(c => `【索引 ${c.index}】${c.title}\n${c.content.slice(0, size)}${c.content.length > size ? `\n请用 read_chapter 继续读取索引 ${c.index}，offset 从 ${size} 开始。` : ""}`).join("\n\n");
       const task = `作品《${req.source.title}》\n原文素材开始\n${text}\n原文素材结束\n
@@ -194,7 +220,7 @@ export async function draftChapters(req: GenerateRequest, project: Project, tool
 用户的具体要求优先：${req.adaptation.style} ${req.adaptation.audience} ${req.adaptation.notes.join("\n")}\n${req.instruction ?? ""}`;
       emit?.({ type: "reading", chapters: [...remaining], title: block[0].title });
       const stats = await runSession({
-        ...model, ...activity, task, system, signal: stop,
+        ...model, ...activity, task, system, signal: stop, fuelBudget: budget,
         outputTool: { name: sceneTool.name, id: crypto.randomUUID() },
         handlers: [...readers, { info: sceneTool, run(args) {
           stop.throwIfAborted();
@@ -224,7 +250,11 @@ export async function draftChapters(req: GenerateRequest, project: Project, tool
     await Promise.all(Array.from({ length: Math.min(queue.length, 2) }, worker));
   } catch (error) {
     abort.abort();
-    if (signal?.aborted || error instanceof GenerationError) throw error;
+    if (signal?.aborted) {
+      if (signal.reason instanceof GenerationError) throw signal.reason;
+      throw error;
+    }
+    if (error instanceof GenerationError) throw error;
     throw new GenerationError(error instanceof Error ? error.message : "改编中断，可继续未完成的章节。");
   }
   if (interrupted.length) {

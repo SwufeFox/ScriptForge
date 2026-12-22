@@ -554,7 +554,7 @@ export function ScriptStudio({
                                 size="sm"
                                 value={beat.type}
                               >
-                                <SelectTrigger className="w-28">
+                                <SelectTrigger aria-label="片段类型" className="w-28">
                                   <SelectValue>{BEAT_TYPE_LABEL[beat.type]}</SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
@@ -576,7 +576,7 @@ export function ScriptStudio({
                                   size="sm"
                                   value={beat.entity_id || null}
                                 >
-                                  <SelectTrigger className="w-40" clearable>
+                                  <SelectTrigger aria-label="说话实体" className="w-40" clearable>
                                     <SelectValue placeholder="说话实体">{getEntityLabel(entityOptions, beat.entity_id) || undefined}</SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
