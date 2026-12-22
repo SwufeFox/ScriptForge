@@ -9,7 +9,7 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { readWorkspace, saveWorkspace, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
@@ -26,6 +26,7 @@ import type { StudioTab } from "./result-panel";
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
+const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
   draft: blankWorkspaceFormValues, document: null, original: null, rawEdit: null,
   chapter: 1, scene: null, reading: false, conversation: [], revisions: [], undo: null,
@@ -52,8 +53,15 @@ export function Workspace() {
     setFocusRequest(value => value + 1);
   }, []);
   const [dragging, setDragging] = useState(false);
-  const lastSaved = useRef<Snapshot | null>(null);
+  const mountedRef = useRef(true);
+  const wasRunning = useRef(false);
+  const [saver] = useState(() => createWorkspaceSaver({
+    onStatus: status => {
+      if (mountedRef.current) setSaved(status);
+    },
+  }));
   const files = useRef<HTMLInputElement>(null);
+  const historyButtonRef = useRef<HTMLButtonElement>(null);
   const showScene = useCallback((id: string) => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
@@ -111,21 +119,23 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (!ready || data === initial && !lastSaved.current) return;
-    let active = true;
-    const save = () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("pagehide", save);
-      void saveWorkspace(data, lastSaved.current).then(() => {
-        lastSaved.current = data;
-        if (active) setSaved("saved");
-      }).catch(() => { if (active) setSaved("failed"); });
+    mountedRef.current = true;
+    const onPageHide = () => { void saver.flush(); };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("pagehide", onPageHide);
+      saver.dispose();
     };
-    setSaved("idle");
-    const timer = window.setTimeout(save, running ? 0 : 180);
-    window.addEventListener("pagehide", save);
-    return () => { active = false; window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
-  }, [data, ready, running]);
+  }, [saver]);
+
+  useEffect(() => {
+    const stopped = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!ready || (data === initial && !saver.hasSaved())) return;
+    saver.schedule(data, { streaming: running });
+    if (stopped) void saver.flush();
+  }, [data, ready, running, saver]);
 
   const navigate = useCallback((next: StudioTab) => {
     live.follow(false);
@@ -367,7 +377,8 @@ export function Workspace() {
 
   const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
     scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
-    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} resetKey={promptReset}
+    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} historyPanelId={HISTORY_PANEL_ID}
+    historyButtonRef={historyButtonRef} resetKey={promptReset}
     undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />;
   return <DirectionContext.Provider value={direction}>
     <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
@@ -375,7 +386,8 @@ export function Workspace() {
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
       saved={saved} running={running} onTab={navigate} onExport={exportScript} onOpen={open}
       onNew={handleNew}
-      historyOpen={historyOpen} onHistory={handleHistory}
+      historyOpen={historyOpen} historyPanelId={HISTORY_PANEL_ID} historyButtonRef={historyButtonRef}
+      onHistory={handleHistory}
       onChapter={handleAdaptChapter}
       onBook={handleAdaptBook}
       onLinked={handleLinked} resuming={!!(covered.size || reviews.size)}

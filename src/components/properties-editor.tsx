@@ -104,7 +104,7 @@ export function PropertiesEditor({
               </Button>
               <Button
                 aria-label={`删除属性 ${key}`}
-                className="text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100 hover:bg-error-soft hover:text-error-emphasis"
+                className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
                 onClick={() => removeKey(key)}
                 size="icon-sm"
                 type="button"

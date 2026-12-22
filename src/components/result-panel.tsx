@@ -54,7 +54,7 @@ export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab
         <h1 className="book-type text-xl font-semibold text-foreground-intense">剧本文本</h1>
         <CopyButton copiedLabel="已复制" label="复制" size="sm" value={text} variant="ghost">复制</CopyButton>
       </div>
-      {textError && <p className="text-sm text-error" role="alert">{textError}</p>}
+      {textError && <p className="text-sm text-error-emphasis" role="alert">{textError}</p>}
       <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
     </div>}
   </div>;
