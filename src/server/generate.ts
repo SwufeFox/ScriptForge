@@ -24,6 +24,9 @@ export async function generateScreenplay(
     if (error instanceof GenerationError) {
       throw error;
     }
+    if (options?.signal?.aborted && options.signal.reason instanceof GenerationError) {
+      throw options.signal.reason;
+    }
     if (error instanceof Error && error.name === "AbortError") {
       throw new GenerationError("已停止生成", 499);
     }
