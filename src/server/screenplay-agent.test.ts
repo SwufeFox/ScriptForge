@@ -154,7 +154,8 @@ describe("Unified auto mode single-session agent", () => {
       assert.equal(response.readOnly, undefined);
       assert.equal(response.screenplay.scenes[0].title, "风雪山神庙");
       assert.equal(response.agent.summary, "已将第一场标题改为风雪山神庙。");
-      assert.ok(events.some(e => e.type === "state" && e.touched?.kind === "scene" && e.touched.id === "scene_001"));
+      assert.ok(events.some(e => e.type === "mutation" && e.mutation.op === "upsert_scene" && e.touched?.kind === "scene" && e.touched.id === "scene_001"));
+      assert.ok(!events.some(e => e.type === "state"));
       assert.ok(!events.some(e => e.type === "tool_start" && e.name === "start_writing"));
     });
   });
@@ -245,7 +246,7 @@ describe("Unified auto mode single-session agent", () => {
       assert.equal(result.readOnly, undefined);
       assert.equal(result.scenes[0].beats[1].content, "雪越来越大了，快进去！");
       assert.equal(result.trace.summary, "改写林冲对白");
-      assert.ok(events.some(e => e.type === "state" && e.touched?.kind === "scene"));
+      assert.ok(events.some(e => e.type === "mutation" && e.mutation.op === "edit_beat" && e.touched?.kind === "scene"));
     });
   });
 
@@ -286,7 +287,7 @@ describe("Unified auto mode single-session agent", () => {
       assert.equal(posts.length, 1);
       assert.equal(result.readOnly, undefined);
       assert.equal(result.replacement, "林冲冒雪入庙。");
-      assert.ok(!events.some(e => e.type === "state"));
+      assert.ok(!events.some(e => e.type === "state" || e.type === "mutation"));
     });
   });
 

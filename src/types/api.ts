@@ -1,4 +1,12 @@
-import type { ScreenplayDocument, SourceChapter } from "./screenplay";
+import type {
+  JsonValue,
+  ScreenplayBeat,
+  ScreenplayDocument,
+  ScreenplayEntity,
+  ScreenplayRelation,
+  ScreenplayScene,
+  SourceChapter,
+} from "./screenplay";
 
 export interface SourceChapterInput extends SourceChapter {
   content: string;
@@ -97,6 +105,19 @@ export type ComponentPatch =
   | { component: "beat"; scene: number; index: number; fields: BeatPreview }
   | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string };
 
+export type ScreenplayMutation =
+  | { op: "set_chapters"; chapters: SourceChapter[] }
+  | { op: "mark_unresolved"; chapterIndex: number; reviewNote?: string | null }
+  | { op: "update_project"; title: string; author?: string; adaptation: ScreenplayDocument["adaptation"] }
+  | { op: "edit_beat"; sceneId: string; beatIndex: number; beat: ScreenplayBeat }
+  | { op: "set_property"; targetKind: "entity" | "relation"; id: string; key: string; action: "set" | "delete"; value?: JsonValue }
+  | { op: "upsert_entity"; entity: ScreenplayEntity }
+  | { op: "delete_entity"; id: string }
+  | { op: "upsert_relation"; relation: ScreenplayRelation }
+  | { op: "delete_relation"; id: string }
+  | { op: "upsert_scene"; scene: ScreenplayScene }
+  | { op: "delete_scene"; id: string };
+
 export type AgentStreamEvent =
   | { type: "patch"; id: string; patch: ComponentPatch }
   | { type: "tool_discard"; id: string }
@@ -106,6 +127,7 @@ export type AgentStreamEvent =
   | { type: "draft"; changes: Pick<ScreenplayDocument, "entities" | "relations" | "scenes">; deferred: { index: number; reason?: string | null }[]; completed: number; total: number }
   | { type: "tool_start"; id: string; turn: number; name: string; label: string; detail?: string; desc?: string }
   | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string; excerpt?: string }
+  | { type: "mutation"; mutation: ScreenplayMutation; touched?: TouchedTarget }
   | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
   | { type: "done"; response: GenerateResponse }
   | { type: "error"; message: string };
