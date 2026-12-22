@@ -405,6 +405,7 @@ export function StoryGraph({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         onSelectEntity(null);
         onSelectRelation(null);
         return;
