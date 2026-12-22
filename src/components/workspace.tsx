@@ -9,7 +9,7 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { readWorkspace, saveWorkspace, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
@@ -54,13 +54,23 @@ export function Workspace() {
     setFocusRequest(value => value + 1);
   }, []);
   const [dragging, setDragging] = useState(false);
-  const lastSaved = useRef<Snapshot | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const wasRunning = useRef(false);
+  const readyRef = useRef(ready);
+  const [saver] = useState(() => createWorkspaceSaver({
+    onStatus: status => {
+      if (mountedRef.current) setSaved(status);
+    },
+  }));
   const dataRef = useRef<Snapshot>(data);
   const textErrorRef = useRef(textError);
   const pendingTextRef = useRef<string | null>(null);
   const textTimerRef = useRef<number | null>(null);
   const files = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    readyRef.current = ready;
+  }, [ready]);
 
   useLayoutEffect(() => {
     dataRef.current = data;
@@ -173,46 +183,29 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (!ready || data === initial && !lastSaved.current) return;
-    let active = true;
-    const save = () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      void saveWorkspace(data, lastSaved.current).then(() => {
-        lastSaved.current = data;
-        if (active) setSaved("saved");
-      }).catch(() => { if (active) setSaved("failed"); });
-    };
-    setSaved("idle");
-    saveTimerRef.current = window.setTimeout(save, running ? 0 : 180);
-    return () => {
-      active = false;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-    };
-  }, [data, ready, running]);
-
-  useEffect(() => {
-    if (!ready) return;
+    mountedRef.current = true;
     const onPageHide = () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
       const { snapshot } = flushPendingText();
-      if (snapshot === initial && !lastSaved.current) return;
-      if (snapshot === lastSaved.current) return;
-      void saveWorkspace(snapshot, lastSaved.current).then(() => {
-        lastSaved.current = snapshot;
-      });
+      if (readyRef.current && (snapshot !== initial || saver.hasSaved())) {
+        saver.schedule(snapshot, { streaming: false });
+      }
+      void saver.flush();
     };
     window.addEventListener("pagehide", onPageHide);
-    return () => { window.removeEventListener("pagehide", onPageHide); };
-  }, [ready, flushPendingText]);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("pagehide", onPageHide);
+      saver.dispose();
+    };
+  }, [saver, flushPendingText]);
+
+  useEffect(() => {
+    const stopped = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!ready || (data === initial && !saver.hasSaved())) return;
+    saver.schedule(data, { streaming: running });
+    if (stopped) void saver.flush();
+  }, [data, ready, running, saver]);
 
   function navigate(next: StudioTab) {
     const { textError: currentTextError } = flushPendingText();
