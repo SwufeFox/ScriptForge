@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@appica/ui-react/dialog";
 import { BookUpload, X } from "@appica/icons-react";
@@ -26,6 +26,7 @@ import type { StudioTab } from "./result-panel";
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
+const RAW_TEXT_DEBOUNCE_MS = 250;
 const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
   draft: blankWorkspaceFormValues, document: null, original: null, rawEdit: null,
@@ -42,6 +43,7 @@ export function Workspace() {
   const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
   const [error, setError] = useState("");
   const [textError, setTextError] = useState("");
+  const [pendingText, setPendingText] = useState<string | null>(null);
   const [promptReset, setPromptReset] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quote, setQuote] = useState("");
@@ -55,13 +57,88 @@ export function Workspace() {
   const [dragging, setDragging] = useState(false);
   const mountedRef = useRef(true);
   const wasRunning = useRef(false);
+  const readyRef = useRef(ready);
   const [saver] = useState(() => createWorkspaceSaver({
     onStatus: status => {
       if (mountedRef.current) setSaved(status);
     },
   }));
+  const dataRef = useRef<Snapshot>(data);
+  const textErrorRef = useRef(textError);
+  const pendingTextRef = useRef<string | null>(null);
+  const textTimerRef = useRef<number | null>(null);
   const files = useRef<HTMLInputElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    readyRef.current = ready;
+  }, [ready]);
+
+  useLayoutEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  useLayoutEffect(() => {
+    textErrorRef.current = textError;
+  }, [textError]);
+
+  const cancelPendingText = useCallback(() => {
+    if (textTimerRef.current !== null) {
+      window.clearTimeout(textTimerRef.current);
+      textTimerRef.current = null;
+    }
+    pendingTextRef.current = null;
+    setPendingText(null);
+  }, []);
+
+  const flushPendingText = useCallback(() => {
+    if (textTimerRef.current !== null) {
+      window.clearTimeout(textTimerRef.current);
+      textTimerRef.current = null;
+    }
+    const value = pendingTextRef.current;
+    if (value === null) {
+      return { snapshot: dataRef.current, textError: textErrorRef.current };
+    }
+    pendingTextRef.current = null;
+    setPendingText(null);
+    const current = dataRef.current;
+    const time = Date.now();
+    try {
+      const parsed = tomlToScreenplay(value);
+      const next = recordChange(
+        current,
+        { ...current, document: parsed, draft: draftFromScript(parsed, current.draft.rawText), rawEdit: value, undo: null },
+        { author: "user", title: "编辑剧本文本", time },
+      );
+      dataRef.current = next;
+      textErrorRef.current = "";
+      setData(next);
+      setTextError("");
+      setError("");
+      return { snapshot: next, textError: "" };
+    } catch (e) {
+      const message = getErrorMessage(e);
+      const next = recordChange(
+        current,
+        { ...current, rawEdit: value, undo: null },
+        { author: "user", title: "编辑剧本文本", time },
+      );
+      dataRef.current = next;
+      textErrorRef.current = message;
+      setData(next);
+      setTextError(message);
+      return { snapshot: next, textError: message };
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (textTimerRef.current !== null) {
+      window.clearTimeout(textTimerRef.current);
+      textTimerRef.current = null;
+    }
+  }, []);
+
   const showScene = useCallback((id: string) => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
@@ -98,10 +175,11 @@ export function Workspace() {
     () => ({ aim, target, running, reading, live }),
     [aim, target, running, reading, live],
   );
-  const text = useMemo(
+  const baseText = useMemo(
     () => (view === "text" && script ? rawEdit ?? screenplayToToml(script) : ""),
     [view, rawEdit, script],
   );
+  const text = view === "text" ? pendingText ?? baseText : "";
 
   useEffect(() => {
     let mounted = true;
@@ -111,7 +189,12 @@ export function Workspace() {
       if (!stored.reading && stored.document) setView("script");
       if (stored.rawEdit != null) {
         try { tomlToScreenplay(stored.rawEdit); }
-        catch (e) { setTextError(getErrorMessage(e)); setView("text"); }
+        catch (e) {
+          const message = getErrorMessage(e);
+          textErrorRef.current = message;
+          setTextError(message);
+          setView("text");
+        }
       }
     }).catch(() => { if (mounted) setSaved("failed"); })
       .finally(() => { if (mounted) setReady(true); });
@@ -120,14 +203,20 @@ export function Workspace() {
 
   useEffect(() => {
     mountedRef.current = true;
-    const onPageHide = () => { void saver.flush(); };
+    const onPageHide = () => {
+      const { snapshot } = flushPendingText();
+      if (readyRef.current && (snapshot !== initial || saver.hasSaved())) {
+        saver.schedule(snapshot, { streaming: false });
+      }
+      void saver.flush();
+    };
     window.addEventListener("pagehide", onPageHide);
     return () => {
       mountedRef.current = false;
       window.removeEventListener("pagehide", onPageHide);
       saver.dispose();
     };
-  }, [saver]);
+  }, [saver, flushPendingText]);
 
   useEffect(() => {
     const stopped = wasRunning.current && !running;
@@ -138,17 +227,21 @@ export function Workspace() {
   }, [data, ready, running, saver]);
 
   const navigate = useCallback((next: StudioTab) => {
+    const { textError: currentTextError } = flushPendingText();
     live.follow(false);
-    if (textError && next !== "text") { setError("请先修正剧本文本中的错误，或恢复初稿。"); return; }
+    if (currentTextError && next !== "text") { setError("请先修正剧本文本中的错误，或恢复初稿。"); return; }
     setError("");
     setQuote("");
     setPin(undefined);
     if (next !== "graph") setGraph(undefined);
     setView(next);
     setData(prev => ({ ...prev, reading: next === "source" }));
-  }, [live, textError]);
+  }, [live, flushPendingText]);
 
   const replace = useCallback((next: Snapshot) => {
+    cancelPendingText();
+    textErrorRef.current = "";
+    dataRef.current = next;
     setData(next);
     setError("");
     setTextError("");
@@ -161,7 +254,7 @@ export function Workspace() {
     live.follow(false);
     setDialog(null);
     setConfirm(null);
-  }, [live]);
+  }, [live, cancelPendingText]);
 
   const loadFile = useCallback(async (file: File) => {
     try {
@@ -227,12 +320,16 @@ export function Workspace() {
   }, []);
 
   function changeDraft(next: WorkspaceFormValues) {
+    const { snapshot, textError: currentTextError } = flushPendingText();
     setDialog(null);
-    if (textError) { setError("请先修正剧本文本中的错误。"); return; }
-    const changed = next.rawText !== draft.rawText;
+    if (currentTextError) { setError("请先修正剧本文本中的错误。"); return; }
+    const currentDraft = snapshot.draft;
+    const currentScript = snapshot.document;
+    const currentChapter = snapshot.chapter;
+    const changed = next.rawText !== currentDraft.rawText;
     const nextBook = changed ? parseManuscript(next.rawText) : book;
     if (changed && !nextBook.words) { setError("没有找到小说正文。"); return; }
-    if (changed && script && script.source.chapters.length !== nextBook.chapters.length) {
+    if (changed && currentScript && currentScript.source.chapters.length !== nextBook.chapters.length) {
       setConfirm({ label: "章节数量已变化，更新原文并清除旧剧本", run: () => {
         edit("重新划分原文", { draft: next, chapter: 1, reading: true, document: null, original: null, scene: null, rawEdit: null });
         navigate("source");
@@ -242,52 +339,57 @@ export function Workspace() {
     setError("");
     setPin(undefined);
     const { source, adaptation } = mapDraftToGenerateRequest(next, nextBook);
-    const document = script ? { ...script, source: { ...script.source, title: source.title, author: source.author || undefined },
-      adaptation: { ...adaptation, audience: adaptation.audience || undefined, notes: adaptation.notes.length || script.adaptation.notes ? adaptation.notes : undefined } } : null;
+    const document = currentScript ? { ...currentScript, source: { ...currentScript.source, title: source.title, author: source.author || undefined },
+      adaptation: { ...adaptation, audience: adaptation.audience || undefined, notes: adaptation.notes.length || currentScript.adaptation.notes ? adaptation.notes : undefined } } : null;
     if (changed && document) {
       const texts = nextBook.chapters.map(c => c.content.replace(/\s/g, ""));
       document.source.chapters = document.source.chapters.map(({ start, end, ...c }, i) => ({ ...c, title: nextBook.chapters[i].title }));
       document.scenes = document.scenes.map(s => s.evidence && !texts[s.evidence.chapter_index - 1]?.includes(s.evidence.quote.replace(/\s/g, ""))
         ? { ...s, evidence: null } : s);
     }
-    edit(changed ? "编辑原文" : "修改改编设定", { draft: next, document, chapter: Math.min(chapter, nextBook.chapters.length) || 1, rawEdit: null });
+    edit(changed ? "编辑原文" : "修改改编设定", { draft: next, document, chapter: Math.min(currentChapter, nextBook.chapters.length) || 1, rawEdit: null });
   }
 
   const submit = useCallback((request: AgentRequest): boolean => {
     if (running) return false;
-    if (textError) { setError("请先修正剧本文本中的错误。"); return false; }
-    const payload = mapDraftToGenerateRequest(draft, book);
+    const { snapshot, textError: currentTextError } = flushPendingText();
+    if (currentTextError) { setError("请先修正剧本文本中的错误。"); return false; }
+    const payload = mapDraftToGenerateRequest(snapshot.draft, book);
     if (view === "source" && request.kind === "adapt") void import("./result-panel");
     const whole = request.kind === "adapt" && !request.chapter;
-    const focus = request.kind === "adapt" ? request.chapter : view === "source" ? chapter : undefined;
+    const focus = request.kind === "adapt" ? request.chapter : view === "source" ? snapshot.chapter : undefined;
     payload.context = {
       chapter: focus, scene: request.kind !== "adapt" && (target.kind === "beat" || target.kind === "scene") ? target.id : undefined,
       target: request.kind === "adapt" ? undefined : target,
-      conversation, revisions: data.revisions,
+      conversation: snapshot.conversation, revisions: snapshot.revisions,
     };
     setHistoryOpen(false);
     setError("");
-    const scope = request.kind === "adapt" ? whole ? title : context.label : target.label;
-    void run(data, payload, request, scope).then(done => { if (done) setPin(undefined); });
+    const currentTitle = snapshot.draft.title.trim() || book.title || snapshot.document?.source.title || "未命名作品";
+    const scope = request.kind === "adapt" ? whole ? currentTitle : context.label : target.label;
+    void run(snapshot, payload, request, scope).then(done => { if (done) setPin(undefined); });
     return true;
-  }, [running, textError, draft, book, view, chapter, target, conversation, data, title, context.label, run]);
+  }, [running, flushPendingText, book, view, target, context.label, run]);
 
   const inspect = useCallback((id?: string) => {
-    if (textError) { setError("请先修正剧本文本中的错误。"); return; }
+    const { textError: currentTextError } = flushPendingText();
+    if (currentTextError) { setError("请先修正剧本文本中的错误。"); return; }
     navigate("script");
     if (id) setData(prev => ({ ...prev, scene: id }));
-  }, [textError, navigate]);
+  }, [flushPendingText, navigate]);
 
   const readChapter = useCallback((index: number, quote = "") => {
-    if (textError) { setError("请先修正剧本文本中的错误。"); return; }
+    const { textError: currentTextError } = flushPendingText();
+    if (currentTextError) { setError("请先修正剧本文本中的错误。"); return; }
     navigate("source");
     setQuote(quote);
     setData(prev => ({ ...prev, chapter: book.chapters[index - 1] ? index : 1 }));
-  }, [textError, navigate, book.chapters]);
+  }, [flushPendingText, navigate, book.chapters]);
 
   const undo = useCallback(() => {
     const before = data.undo;
     if (!before || running) return;
+    cancelPendingText();
     const { document, original, rawEdit, turn } = before;
     setPin(undefined);
     setGraph(undefined);
@@ -298,22 +400,20 @@ export function Workspace() {
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     });
     setHistoryOpen(false);
-  }, [data.undo, running, view, edit, draft, scene, conversation]);
+  }, [data.undo, running, cancelPendingText, view, edit, draft, scene, conversation]);
 
   const updateText = useCallback((value: string) => {
     setPin(undefined);
-    try {
-      const next = tomlToScreenplay(value);
-      edit("编辑剧本文本", { document: next, draft: draftFromScript(next, draft.rawText), rawEdit: value });
-      setTextError(""); setError("");
-    } catch (e) {
-      edit("编辑剧本文本", { rawEdit: value });
-      setTextError(getErrorMessage(e));
-    }
-  }, [edit, draft.rawText]);
+    setSaved("idle");
+    pendingTextRef.current = value;
+    setPendingText(value);
+    if (textTimerRef.current !== null) window.clearTimeout(textTimerRef.current);
+    textTimerRef.current = window.setTimeout(() => { flushPendingText(); }, RAW_TEXT_DEBOUNCE_MS);
+  }, [flushPendingText]);
 
   const changeScript = useCallback((document: ScreenplayDocument) => {
     if (writing) { setError("助手正在写入剧本。请先停止任务再手动修改。"); return; }
+    cancelPendingText();
     setPin(undefined);
     if (reviews.size) {
       const linked = new Set(document.scenes.flatMap(s => s.source_chapters));
@@ -324,12 +424,13 @@ export function Workspace() {
       }) } };
     }
     edit(view === "graph" ? "编辑关系图谱" : "编辑场景", { document, rawEdit: null });
-  }, [writing, reviews, edit, view]);
+  }, [writing, cancelPendingText, reviews, edit, view]);
 
   const exportScript = useCallback(() => {
-    if (textError) { setError("请先修正剧本文本中的错误。"); return; }
-    if (script) downloadTextFile(`${script.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`, rawEdit ?? screenplayToToml(script));
-  }, [textError, script, rawEdit]);
+    const { snapshot, textError: currentTextError } = flushPendingText();
+    if (currentTextError) { setError("请先修正剧本文本中的错误。"); return; }
+    if (snapshot.document) downloadTextFile(`${snapshot.document.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`, snapshot.rawEdit ?? screenplayToToml(snapshot.document));
+  }, [flushPendingText]);
 
   const unpin = useCallback(() => setPin(undefined), []);
   const open = useCallback(() => files.current?.click(), []);
@@ -354,10 +455,12 @@ export function Workspace() {
   );
   const handleReset = useCallback(() => {
     if (original) setConfirm({ label: "恢复初稿", run: () => {
+      cancelPendingText();
+      textErrorRef.current = "";
       edit("恢复初稿", { draft: draftFromScript(original, draft.rawText), document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
       setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
     } });
-  }, [original, edit, draft.rawText]);
+  }, [original, cancelPendingText, edit, draft.rawText]);
   const handleSettings = useCallback(() => setDialog("settings"), []);
   const handleSource = useCallback(() => setDialog("source"), []);
   const handleChapterIndex = useCallback((nextChapter: number) => {
@@ -374,6 +477,9 @@ export function Workspace() {
     setPin(undefined);
     setData(prev => ({ ...prev, scene: nextScene }));
   }, [live]);
+  const handleTextBlur = useCallback(() => {
+    flushPendingText();
+  }, [flushPendingText]);
 
   const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
     scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
@@ -408,7 +514,7 @@ export function Workspace() {
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
           onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
-          text={text} textError={textError} onText={updateText} writing={writing} touched={touched} onChange={changeScript} />}
+          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing} touched={touched} onChange={changeScript} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && panel}
