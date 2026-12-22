@@ -1,5 +1,143 @@
 import type { AgentStreamEvent, GenerateRequest, GenerateResponse } from "../types/api";
 
+export type HttpErrorCode =
+  | "unauthorized"
+  | "forbidden"
+  | "rate_limited"
+  | "unsupported_media_type"
+  | "request_failed";
+
+export class HttpError extends Error {
+  status: number;
+  code: HttpErrorCode;
+  retryAfterSeconds?: number;
+
+  constructor(
+    message: string,
+    options: { status: number; code: HttpErrorCode; retryAfterSeconds?: number },
+  ) {
+    super(message);
+    this.name = "HttpError";
+    this.status = options.status;
+    this.code = options.code;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+  }
+}
+
+export function isHttpError(error: unknown): error is HttpError {
+  return error instanceof HttpError;
+}
+
+export function parseRetryAfterHeader(value: string | null, nowMs = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    const diff = Math.ceil((timestamp - nowMs) / 1000);
+    return diff > 0 ? diff : undefined;
+  }
+  return undefined;
+}
+
+async function toHttpError(response: Response, fallbackMessage: string): Promise<HttpError> {
+  let serverMessage = "";
+  try {
+    const body = (await response.json()) as { error?: string };
+    if (typeof body.error === "string" && body.error.trim()) {
+      serverMessage = body.error.trim();
+    }
+  } catch {
+    // ignore non-json error body
+  }
+
+  const retryAfterSeconds = parseRetryAfterHeader(response.headers.get("retry-after"));
+
+  if (response.status === 401) {
+    return new HttpError(
+      serverMessage || "需要验证访问口令后才能使用 AI 改编服务，请先登录。",
+      { status: 401, code: "unauthorized" },
+    );
+  }
+  if (response.status === 403) {
+    return new HttpError(
+      serverMessage || "请求来源未通过安全校验，请刷新页面后从当前站点重试。",
+      { status: 403, code: "forbidden" },
+    );
+  }
+  if (response.status === 415) {
+    return new HttpError(
+      serverMessage || "请求格式不受支持，请刷新页面后重试。",
+      { status: 415, code: "unsupported_media_type" },
+    );
+  }
+  if (response.status === 429) {
+    const base = serverMessage || "请求过于频繁，请稍后再试。";
+    const message = retryAfterSeconds && !base.includes("秒")
+      ? `${base}（约 ${retryAfterSeconds} 秒后可重试）`
+      : base;
+    return new HttpError(message, {
+      status: 429,
+      code: "rate_limited",
+      retryAfterSeconds,
+    });
+  }
+
+  return new HttpError(serverMessage || fallbackMessage, {
+    status: response.status,
+    code: "request_failed",
+    retryAfterSeconds,
+  });
+}
+
+export interface AuthSessionStatus {
+  authenticated: boolean;
+  configured: boolean;
+}
+
+export async function getAuthSession(): Promise<AuthSessionStatus> {
+  const response = await fetch("/api/auth/session", {
+    method: "GET",
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw await toHttpError(response, "无法获取登录状态");
+  }
+  return (await response.json()) as AuthSessionStatus;
+}
+
+export async function signInWithToken(token: string): Promise<void> {
+  const response = await fetch("/api/auth/session", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ token }),
+  }).catch((error: unknown) => {
+    throw new Error("无法连接验证服务，请检查网络后重试。", { cause: error });
+  });
+  if (!response.ok) {
+    throw await toHttpError(response, "访问口令验证失败");
+  }
+}
+
+export async function signOutSession(): Promise<void> {
+  const response = await fetch("/api/auth/session", {
+    method: "DELETE",
+    credentials: "same-origin",
+  }).catch((error: unknown) => {
+    throw new Error("无法连接验证服务，请检查网络后重试。", { cause: error });
+  });
+  if (!response.ok) {
+    throw await toHttpError(response, "退出登录失败");
+  }
+}
+
 export async function streamScreenplay(
   payload: GenerateRequest,
   options: {
@@ -9,6 +147,7 @@ export async function streamScreenplay(
 ): Promise<GenerateResponse> {
   const response = await fetch("/api/generate", {
     method: "POST",
+    credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
@@ -21,14 +160,7 @@ export async function streamScreenplay(
   });
 
   if (!response.ok) {
-    let message = "生成失败";
-    try {
-      const body = (await response.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // ignore non-json error body
-    }
-    throw new Error(message);
+    throw await toHttpError(response, "生成失败");
   }
 
   const contentType = response.headers.get("content-type") ?? "";

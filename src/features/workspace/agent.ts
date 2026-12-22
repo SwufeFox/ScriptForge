@@ -195,7 +195,11 @@ function changedScenes(before: ScreenplayDocument | null, after: ScreenplayDocum
   }).map(scene => scene.id);
 }
 
-export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene: (id: string) => void) {
+export function useAgent(
+  setData: Dispatch<SetStateAction<Snapshot>>,
+  showScene: (id: string) => void,
+  onError?: (error: unknown) => void,
+) {
   const controller = useRef<AbortController | null>(null);
   const [status, setStatus] = useState("");
   const [touched, setTouched] = useState<TouchedTarget>();
@@ -401,7 +405,10 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       return true;
     } catch (error) {
       if (ctrl.signal.aborted) finish("stopped", current !== originalDoc ? "已停止，保留了已写入的内容。" : "已停止，本次未写入内容。");
-      else finish("failed", getErrorMessage(error));
+      else {
+        finish("failed", getErrorMessage(error));
+        onError?.(error);
+      }
     } finally {
       controller.current = null;
       setStatus("");
@@ -409,7 +416,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       setStream([]);
       setTouched(undefined);
     }
-  }, [setData, showScene, live]);
+  }, [setData, showScene, live, onError]);
   const stop = useCallback(() => { controller.current?.abort(); }, []);
   return { run, status, touched, reading, stream, live, stop };
 }

@@ -1,19 +1,20 @@
 import fs from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
 import path from "node:path";
+import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const srcDir = path.join(rootDir, "src");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function resolveCandidate(basePath) {
+function tryResolveFile(basePath) {
   const candidates = [
     basePath,
     `${basePath}.ts`,
     `${basePath}.tsx`,
-    `${basePath}.js`,
     `${basePath}.mjs`,
+    `${basePath}.js`,
     path.join(basePath, "index.ts"),
+    path.join(basePath, "index.tsx"),
     path.join(basePath, "index.js"),
   ];
   for (const candidate of candidates) {
@@ -26,31 +27,48 @@ function resolveCandidate(basePath) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith("@/")) {
-      const target = resolveCandidate(path.join(srcDir, specifier.slice(2)));
-      if (target) return { url: target, shortCircuit: true };
-    }
-    if (specifier.startsWith("agent-loop-dsl/")) {
-      const target = resolveCandidate(path.join(rootDir, "node_modules", specifier));
-      if (target) return { url: target, shortCircuit: true };
-    }
     if (specifier === "next/server") {
-      const target = resolveCandidate(path.join(rootDir, "node_modules", "next", "server"));
-      if (target) return { url: target, shortCircuit: true };
+      return nextResolve("next/server.js", context);
     }
-    if ((specifier.startsWith("./") || specifier.startsWith("../")) && context.parentURL?.startsWith("file://")) {
+
+    if (specifier.startsWith("@/")) {
+      const resolved = tryResolveFile(path.join(repoRoot, "src", specifier.slice(2)));
+      if (resolved) {
+        return { url: resolved, shortCircuit: true };
+      }
+    }
+
+    if (specifier.startsWith("agent-loop-dsl/")) {
+      const resolved = tryResolveFile(path.join(repoRoot, "node_modules", specifier));
+      if (resolved) {
+        return { url: resolved, shortCircuit: true };
+      }
+    }
+
+    if ((specifier.startsWith("./") || specifier.startsWith("../")) && context.parentURL?.startsWith("file:")) {
       const parentDir = path.dirname(fileURLToPath(context.parentURL));
-      const target = resolveCandidate(path.resolve(parentDir, specifier));
-      if (target) return { url: target, shortCircuit: true };
+      const resolved = tryResolveFile(path.resolve(parentDir, specifier));
+      if (resolved) {
+        return { url: resolved, shortCircuit: true };
+      }
     }
+
     return nextResolve(specifier, context);
   },
+
   load(url, context, nextLoad) {
-    if (url.startsWith("file://") && url.includes("/node_modules/agent-loop-dsl/") && url.endsWith(".ts")) {
+    if (url.startsWith("file:") && url.includes("/node_modules/agent-loop-dsl/") && url.endsWith(".ts")) {
       const source = fs.readFileSync(fileURLToPath(url), "utf8");
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2023,
+        },
+        fileName: fileURLToPath(url),
+      });
       return {
         format: "module",
-        source: stripTypeScriptTypes(source, { mode: "strip" }),
+        source: outputText,
         shortCircuit: true,
       };
     }

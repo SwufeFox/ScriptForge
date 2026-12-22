@@ -3,11 +3,24 @@ import http from "node:http";
 import { after, before, describe, it } from "node:test";
 import { POST } from "../app/api/generate/route";
 import { FuelBudget } from "../src/server/agent-session";
+import { createSignedToken } from "../src/server/auth";
 import { draftChapters } from "../src/server/draft-chapters";
 import { GenerationError } from "../src/server/errors";
 import { getRequestLimits } from "../src/server/limits";
+import { resetRateLimitStateForTests } from "../src/server/request-guard";
 import { readRequest } from "../src/server/request-validation";
 import type { GenerateRequest } from "../src/types/api";
+
+const TEST_AUTH_SECRET = "test-request-limits-secret";
+const TEST_AUTH_TOKEN = await createSignedToken(TEST_AUTH_SECRET);
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${TEST_AUTH_TOKEN}`,
+    ...extra,
+  };
+}
 
 type MockHandler = (
   req: http.IncomingMessage,
@@ -88,8 +101,13 @@ async function withEnv(
   vars: Record<string, string | undefined>,
   fn: () => Promise<void> | void,
 ) {
+  resetRateLimitStateForTests();
+  const effectiveVars: Record<string, string | undefined> = {
+    SCRIPTFORGE_AUTH_SECRET: TEST_AUTH_SECRET,
+    ...vars,
+  };
   const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(vars)) {
+  for (const [key, value] of Object.entries(effectiveVars)) {
     previous.set(key, process.env[key]);
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -97,6 +115,7 @@ async function withEnv(
   try {
     await fn();
   } finally {
+    resetRateLimitStateForTests();
     for (const [key, value] of previous.entries()) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -147,10 +166,9 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       const invalidOversized = "{not-valid-json-" + "x".repeat(200);
       const req = new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
+        headers: authHeaders({
           "Content-Length": String(Buffer.byteLength(invalidOversized)),
-        },
+        }),
         body: invalidOversized,
       });
 
@@ -173,7 +191,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       });
       const req = new Request("http://localhost/api/generate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: stream,
         // @ts-expect-error Node fetch RequestInit supports duplex
         duplex: "half",
@@ -219,7 +237,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
         // 2. chapters count exceeded via POST
         const tooManyChaptersReq = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders(),
           body: JSON.stringify(
             makeBaseRequest({
               source: {
@@ -333,7 +351,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
         // 6. context.conversation & context.revisions via POST
         const tooMuchHistoryReq = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders(),
           body: JSON.stringify(
             makeBaseRequest({
               context: {
@@ -503,7 +521,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
         // JSON mode -> HTTP 504
         const jsonReq = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders(),
           body: JSON.stringify(makeBaseRequest()),
         });
         const jsonRes = await POST(jsonReq);
@@ -514,10 +532,9 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
         // SSE mode -> error event
         const sseReq = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
+          headers: authHeaders({
             Accept: "text/event-stream",
-          },
+          }),
           body: JSON.stringify(makeBaseRequest()),
         });
         const sseRes = await POST(sseReq);
@@ -550,7 +567,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       async () => {
         const req = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders(),
           body: JSON.stringify(
             makeBaseRequest({
               source: {
@@ -600,7 +617,7 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       async () => {
         const req = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders(),
           body: JSON.stringify(
             makeBaseRequest({
               source: {
@@ -640,10 +657,9 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       async () => {
         const req = new Request("http://localhost/api/generate", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
+          headers: authHeaders({
             Accept: "text/event-stream",
-          },
+          }),
           body: JSON.stringify(makeBaseRequest()),
         });
 

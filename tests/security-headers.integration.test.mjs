@@ -54,7 +54,9 @@ function assertSecurityHeaders(headers) {
 }
 
 describe("HTTP security headers integration", () => {
+  const testAuthSecret = "test-security-headers-secret";
   let baseUrl = "";
+  let sessionCookie = "";
   let serverProcess = null;
   let serverLogs = "";
 
@@ -72,6 +74,7 @@ describe("HTTP security headers integration", () => {
         OPENAI_BASE_URL: "",
         OPENAI_MODEL: "",
         OPENAI_API_KEY: "",
+        SCRIPTFORGE_AUTH_SECRET: testAuthSecret,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -84,6 +87,19 @@ describe("HTTP security headers integration", () => {
     });
 
     await waitForServer(baseUrl);
+
+    const authResponse = await fetch(`${baseUrl}/api/auth/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ token: testAuthSecret }),
+    });
+    assert.equal(authResponse.status, 200, `Failed to authenticate test session. Server logs:\n${serverLogs}`);
+    const setCookie = authResponse.headers.get("set-cookie");
+    assert.ok(setCookie, "Missing Set-Cookie header from /api/auth/session");
+    sessionCookie = setCookie.split(";")[0];
   });
 
   after(async () => {
@@ -133,6 +149,8 @@ describe("HTTP security headers integration", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Origin: baseUrl,
+        Cookie: sessionCookie,
       },
       body: JSON.stringify({}),
     });
@@ -150,6 +168,8 @@ describe("HTTP security headers integration", () => {
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        Origin: baseUrl,
+        Cookie: sessionCookie,
       },
       body: JSON.stringify({
         source: {

@@ -103,8 +103,16 @@ flowchart LR
    | `OPENAI_BASE_URL` | 是 | — | Responses API 基础地址（无需末尾 `/responses`） |
    | `OPENAI_MODEL` | 是 | — | 模型名称 |
    | `OPENAI_API_KEY` | 是 | — | API 密钥 |
+   | `SCRIPTFORGE_AUTH_SECRET` | 是 | — | 服务端访问口令与签名密钥，用于签发 HTTP-only 会话 Cookie 与签名 Bearer Token |
+   | `SCRIPTFORGE_ALLOWED_ORIGINS` | 否 | 同源 | 允许访问的站点来源列表（逗号分隔，如 `https://app.example.com`）；未设置时仅允许同源请求 |
+   | `SCRIPTFORGE_SESSION_TTL_SEC` | 否 | `86400` | 会话凭证有效期（秒） |
+   | `SCRIPTFORGE_RATE_LIMIT_MAX` | 否 | `20` | 单个客户端在时间窗口内允许的最大 `/api/generate` 请求次数 |
+   | `SCRIPTFORGE_RATE_LIMIT_WINDOW_MS` | 否 | `60000` | 限流滑动时间窗口长度（毫秒） |
+   | `SCRIPTFORGE_MAX_CONCURRENT_STREAMS` | 否 | `2` | 单个客户端允许的最大并发生成流数量 |
    | `AGENT_FUEL` | 否 | `200` | 单轮 Agent 最大工具/推理预算 |
    | `AGENT_CONTEXT_WINDOW` | 否 | `120000` | 上下文窗口大小（用于自动截断压缩） |
+
+   > **安全提示**：首次在浏览器中使用 AI 改编或问答功能时，点击顶部 **验证口令** 输入 `SCRIPTFORGE_AUTH_SECRET`，服务端校验通过后会下发 `HttpOnly`、`SameSite=Lax`（HTTPS 下启用 `Secure`）的签名会话 Cookie。`/api/generate` 同时强制校验 `Content-Type: application/json`、`Origin` / `Sec-Fetch-Site` 与单客户端限流，防止未授权调用与跨站请求伪造。
 
 3. 启动开发服务器并访问 [http://localhost:3000](http://localhost:3000)：
    ```bash
@@ -128,7 +136,7 @@ flowchart LR
 
 3. 在 **Build Variables** 与 **Runtime Variables / Secrets** 中配置环境变量：
    - **Build variable**：`NODE_VERSION` = `22`
-   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`（推荐设为 Secret）；按需配置 `AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
+   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`、`SCRIPTFORGE_AUTH_SECRET`（强烈建议设为 Secret）；按需配置 `SCRIPTFORGE_ALLOWED_ORIGINS`、`SCRIPTFORGE_RATE_LIMIT_MAX`、`SCRIPTFORGE_RATE_LIMIT_WINDOW_MS`、`SCRIPTFORGE_MAX_CONCURRENT_STREAMS`、`AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
 
 > **提示**：Workers 免费版对单个 Worker 压缩体积（3 MB）与单次请求 `fetch` 子请求数（50 次）有限制。若需要频繁执行长篇全书多轮改编，建议使用 **Workers Paid** 套餐或以 Node.js 容器/VPS 部署（前面挂载 Cloudflare 代理即可原生透传 SSE）。
 
@@ -136,6 +144,7 @@ flowchart LR
 
 ```bash
 npm run dev          # 本地开发（http://localhost:3000）
+npm test             # 运行安全守卫、鉴权、限流与 HTTP 客户端自动化测试
 npm run build        # Next.js 生产构建 + TypeScript 严格检查
 npm run cf:build     # 使用 OpenNext 构建 Cloudflare Workers 产物（.open-next/）
 npm run cf:deploy    # 构建并部署到 Cloudflare Workers

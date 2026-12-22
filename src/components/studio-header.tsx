@@ -5,7 +5,7 @@ import { Button } from "@appica/ui-react/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
 import { useTheme } from "@appica/ui-react/hooks/use-theme";
 import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
-import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
+import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Key, Lock, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
 import type { StudioTab } from "./result-panel";
 
 interface StudioHeaderProps {
@@ -23,6 +23,8 @@ interface StudioHeaderProps {
   onReset: () => void;
   onSettings: () => void;
   onSource: () => void;
+  authenticated: boolean | null;
+  onAuth: () => void;
   historyOpen: boolean;
   historyPanelId: string;
   historyButtonRef?: RefObject<HTMLButtonElement | null>;
@@ -34,7 +36,7 @@ interface StudioHeaderProps {
 }
 
 export const StudioHeader = memo(function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
-  historyOpen, historyPanelId, historyButtonRef, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
+  authenticated, onAuth, historyOpen, historyPanelId, historyButtonRef, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
   return <header className="studio-bar">
@@ -60,6 +62,7 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
     <div className="studio-actions">
       {saved === "failed" && <span role="alert" className="text-xs text-error-emphasis">未保存</span>}
       {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
+      {authenticated === false && <Button aria-label="验证访问口令" title="验证访问口令" disabled={running} onClick={onAuth} size="sm" variant="soft"><Lock /><span className="hidden sm:inline">验证口令</span></Button>}
       {title && <Button ref={historyButtonRef} aria-label="历史对话与改动" title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
       <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
       {hasScript && <Button aria-label="导出" title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
@@ -73,6 +76,7 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
           <DropdownMenuItem disabled={running} onClick={onSettings}><AdjustmentsHorizontal />改编设定</DropdownMenuItem>
           {(hasScript || hasSource) && <DropdownMenuItem disabled={running} onClick={onSource}><Edit />{hasSource ? "编辑原文" : "补充原文"}</DropdownMenuItem>}
           {hasOriginal && <DropdownMenuItem disabled={running} onClick={onReset}><Refresh />恢复初稿</DropdownMenuItem>}
+          <DropdownMenuItem disabled={running} onClick={onAuth}><Key />{authenticated ? "访问凭证（已验证）" : "验证访问口令"}</DropdownMenuItem>
           <DropdownMenuItem onClick={() => setTheme(dark ? "light" : "dark")}>{dark ? <Sun /> : <Moon />}{dark ? "浅色模式" : "深色模式"}</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={running} onClick={onNew}><Plus />新建作品</DropdownMenuItem>

@@ -12,12 +12,14 @@ import { recordChange } from "../features/workspace/revisions";
 import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
+import { getAuthSession, isHttpError } from "../lib/http";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { parseManuscript } from "../lib/manuscript";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { DirectionContext, SelectionAction } from "./direct-edit";
 import { AgentPanel } from "./agent-panel";
+import { AuthDialog } from "./auth-dialog";
 import { IntakeStage } from "./intake-stage";
 import { LiveStage } from "./live-stage";
 import { StudioHeader } from "./studio-header";
@@ -43,6 +45,12 @@ export function Workspace() {
   const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
   const [error, setError] = useState("");
   const [textError, setTextError] = useState("");
+  const [authStatus, setAuthStatus] = useState<{ authenticated: boolean | null; configured: boolean }>({
+    authenticated: null,
+    configured: true,
+  });
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authReason, setAuthReason] = useState("");
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [promptReset, setPromptReset] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -139,11 +147,24 @@ export function Workspace() {
     }
   }, []);
 
+  const handleAgentError = useCallback((err: unknown) => {
+    if (!isHttpError(err)) return;
+    if (err.status === 401) {
+      setAuthStatus(prev => ({ ...prev, authenticated: false }));
+      setAuthReason(err.message);
+      setAuthOpen(true);
+      setError(err.message);
+      return;
+    }
+    if (err.status === 403 || err.status === 415 || err.status === 429) {
+      setError(err.message);
+    }
+  }, []);
   const showScene = useCallback((id: string) => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
   }, []);
-  const { run, status, touched, reading, stream, live, stop } = useAgent(setData, showScene);
+  const { run, status, touched, reading, stream, live, stop } = useAgent(setData, showScene, handleAgentError);
   const running = Boolean(status);
   const writing = running && conversation.at(-1)?.mode !== "ask";
   const manuscript = useMemo(() => parseManuscript(draft.rawText), [draft.rawText]);
@@ -180,6 +201,19 @@ export function Workspace() {
     [view, rawEdit, script],
   );
   const text = view === "text" ? pendingText ?? baseText : "";
+
+  useEffect(() => {
+    let mounted = true;
+    getAuthSession()
+      .then(session => {
+        if (!mounted) return;
+        setAuthStatus({ authenticated: session.authenticated, configured: session.configured });
+      })
+      .catch(() => {
+        // ignore transient network check failures on mount
+      });
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -480,6 +514,10 @@ export function Workspace() {
   const handleTextBlur = useCallback(() => {
     flushPendingText();
   }, [flushPendingText]);
+  const handleAuth = useCallback(() => {
+    setAuthReason("");
+    setAuthOpen(true);
+  }, []);
 
   const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
     scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
@@ -498,8 +536,14 @@ export function Workspace() {
       onBook={handleAdaptBook}
       onLinked={handleLinked} resuming={!!(covered.size || reviews.size)}
       onReset={handleReset}
-      onSettings={handleSettings} onSource={handleSource} />
-    {error && <div className="flex items-center justify-center gap-3 bg-error-subtle px-4 py-2 text-sm text-error-emphasis" role="alert">{error}<Button aria-label="关闭提示" size="icon-sm" onClick={() => setError("")} variant="ghost"><X /></Button></div>}
+      onSettings={handleSettings} onSource={handleSource}
+      authenticated={authStatus.authenticated}
+      onAuth={handleAuth} />
+    {error && <div className="flex items-center justify-center gap-3 bg-error-subtle px-4 py-2 text-sm text-error-emphasis" role="alert">
+      <span>{error}</span>
+      {authStatus.authenticated === false && <Button size="sm" variant="outline" onClick={() => setAuthOpen(true)}>立即验证</Button>}
+      <Button aria-label="关闭提示" size="icon-sm" onClick={() => setError("")} variant="ghost"><X /></Button>
+    </div>}
     <div className="workbench">
       <LiveStage live={live} chapters={book.chapters}>
         {!active ? <IntakeStage ready={ready} text={draft.rawText}
@@ -520,6 +564,23 @@ export function Workspace() {
       {active && panel}
     </div>
     {dialog && <SourceDrawer draft={draft} mode={dialog} onClose={() => setDialog(null)} onSave={changeDraft} />}
+    {authOpen && <AuthDialog
+      authenticated={Boolean(authStatus.authenticated)}
+      configured={authStatus.configured}
+      reason={authReason}
+      onClose={() => { setAuthOpen(false); setAuthReason(""); }}
+      onAuthenticated={() => {
+        setAuthStatus(prev => ({ ...prev, authenticated: true }));
+        setAuthOpen(false);
+        setAuthReason("");
+        setError("");
+      }}
+      onSignedOut={() => {
+        setAuthStatus(prev => ({ ...prev, authenticated: false }));
+        setAuthOpen(false);
+        setAuthReason("");
+      }}
+    />}
     {confirm && <Dialog open onOpenChange={open => { if (!open) setConfirm(null); }}>
       <DialogContent className="max-w-sm" closeLabel="关闭">
         <DialogHeader><DialogTitle>{confirm.label}？</DialogTitle><DialogDescription>当前工作区的内容会被替换。需要保留时，请先导出剧本。</DialogDescription></DialogHeader>

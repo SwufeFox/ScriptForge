@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { RequestValidationError } from "@/server/errors";
 import { GenerationError, generateScreenplay } from "@/server/generate";
+import { guardGenerateRequest } from "@/server/request-guard";
 import { getRequestLimits } from "@/server/limits";
 import { readJsonBodyWithLimit, readRequest } from "@/server/request-validation";
 import type { AgentStreamEvent, GenerateRequest } from "@/types/api";
@@ -24,12 +25,18 @@ function createRequestTimeout(timeoutMs: number) {
 }
 
 export async function POST(request: Request) {
+  const guard = await guardGenerateRequest(request);
+  if (!guard.ok) {
+    return guard.response;
+  }
+
   const limits = getRequestLimits();
   let req: GenerateRequest;
   try {
     const rawBody = await readJsonBodyWithLimit(request, limits.maxRequestBodyBytes);
     req = readRequest(rawBody, limits);
   } catch (error) {
+    guard.release();
     if (error instanceof RequestValidationError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -50,10 +57,11 @@ export async function POST(request: Request) {
       const resolved = timeout.isTimedOut() ? timeout.error : error;
       const status = resolved instanceof GenerationError ? resolved.status : 500;
       const message = resolved instanceof GenerationError ? resolved.message : "生成失败";
-      console.error("generate failed", resolved);
+      console.error("generate failed:", resolved instanceof Error ? resolved.message : "生成失败");
       return NextResponse.json({ error: message }, { status });
     } finally {
       timeout.clear();
+      guard.release();
     }
   }
 
@@ -70,7 +78,7 @@ export async function POST(request: Request) {
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
           const resolved = timeout.isTimedOut() ? timeout.error : error;
-          console.error("generate stream failed", resolved);
+          console.error("generate stream failed:", resolved instanceof Error ? resolved.message : "生成失败");
           if (timeout.isTimedOut() && !cancelled.signal.aborted && !request.signal.aborted) {
             send({ type: "error", message: timeout.error.message });
           } else if (!signal.aborted) {
@@ -80,12 +88,14 @@ export async function POST(request: Request) {
         })
         .finally(() => {
           timeout.clear();
+          guard.release();
           if (!cancelled.signal.aborted) controller.close();
         });
     },
     cancel() {
       timeout.clear();
       cancelled.abort();
+      guard.release();
     },
   });
 
