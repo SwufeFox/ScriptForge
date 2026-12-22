@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, memo, useContext, useEffect, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Sparkles } from "@appica/icons-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@appica/ui-react/tooltip";
@@ -69,7 +69,7 @@ function sourceRange(raw: string, book: Manuscript, chapter: number, range: Rang
   }
 }
 
-export function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
+export const SelectionAction = memo(function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
   const { aim, running } = useDirection();
   const [bubble, setBubble] = useState<{ left: number; top: number; target: AgentTarget }>();
   useEffect(() => {
@@ -138,4 +138,4 @@ export function SelectionAction({ raw, book, chapter, scope }: SelectionProps) {
     onPointerDown={e => e.preventDefault()} onClick={() => { aim(bubble.target); setBubble(undefined); }}>
     <Sparkles data-icon="start" />交给助手
   </Button>;
-}
+});

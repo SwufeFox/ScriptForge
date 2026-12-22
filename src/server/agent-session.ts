@@ -44,7 +44,7 @@ interface SessionOptions extends ResponsesWorldOptions {
   task: string;
   system: string;
   complete: () => boolean;
-  acceptAnswer?: boolean;
+  acceptAnswer?: boolean | (() => boolean);
   onTurn?: (turn: number) => void;
   nextStep: () => string;
 }
@@ -110,7 +110,8 @@ export async function runSession(options: SessionOptions): Promise<AgentTrace> {
       const hasCalls = toolCalls(reply).length > 0;
       if (!hasCalls) {
         const answer = textOf(reply).trim();
-        if (options.acceptAnswer && answer) return { ...trace, summary: answer };
+        const allowAnswer = typeof options.acceptAnswer === "function" ? options.acceptAnswer() : Boolean(options.acceptAnswer);
+        if (allowAnswer && answer) return { ...trace, summary: answer };
         if (options.outputTool) {
           const { id, name } = options.outputTool;
           const call = parseToolCall(id, name, answer);

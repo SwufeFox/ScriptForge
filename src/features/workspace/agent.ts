@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
 import { streamScreenplay } from "../../lib/http";
-import type { AgentStreamEvent, GenerateRequest, TouchedTarget } from "../../types/api";
-import type { ScreenplayDocument } from "../../types/screenplay";
+import type { AgentStreamEvent, GenerateRequest, ScreenplayMutation, TouchedTarget } from "../../types/api";
+import type { Properties, ScreenplayDocument } from "../../types/screenplay";
 import { screenplayToToml, tomlToScreenplay } from "../../lib/formats";
 import { parseManuscript } from "../../lib/manuscript";
-import { insertDraftScenes } from "../../lib/screenplay-helpers";
+import { insertDraftScenes, withoutEntity } from "../../lib/screenplay-helpers";
 import { draftFromScript } from "./form";
 import { recordChange } from "./revisions";
 import { createLiveOutput } from "./live-output";
@@ -37,6 +37,156 @@ function applyDraft(doc: ScreenplayDocument, event: DraftEvent): ScreenplayDocum
   };
 }
 
+function initialDocument(payload: GenerateRequest): ScreenplayDocument {
+  const { title, author, chapters } = payload.source;
+  return {
+    version: "1.0",
+    source: {
+      title: title.trim() || "未命名作品",
+      ...(author ? { author } : {}),
+      language: "zh-CN",
+      chapter_count: chapters.length,
+      chapters: chapters.map(({ content: _content, ...chapter }) => chapter),
+    },
+    adaptation: {
+      style: payload.adaptation.style.trim() || "标准剧本",
+      ...(payload.adaptation.audience ? { audience: payload.adaptation.audience } : {}),
+      notes: payload.adaptation.notes,
+    },
+    scenes: [],
+    relations: [],
+    entities: [],
+  };
+}
+
+export function applyMutation(doc: ScreenplayDocument, mutation: ScreenplayMutation): ScreenplayDocument {
+  switch (mutation.op) {
+    case "set_chapters":
+      return {
+        ...doc,
+        source: {
+          ...doc.source,
+          chapter_count: mutation.chapters.length,
+          chapters: mutation.chapters,
+        },
+      };
+    case "mark_unresolved": {
+      let changed = false;
+      const chapters = doc.source.chapters.map((chapter) => {
+        if (chapter.index !== mutation.chapterIndex) return chapter;
+        changed = true;
+        const { review_note: _reviewNote, ...rest } = chapter;
+        return mutation.reviewNote !== undefined
+          ? { ...rest, adaptation: null, review_note: mutation.reviewNote }
+          : { ...rest, adaptation: null };
+      });
+      return changed ? { ...doc, source: { ...doc.source, chapters } } : doc;
+    }
+    case "update_project": {
+      const { author: _author, ...sourceRest } = doc.source;
+      const source: ScreenplayDocument["source"] = {
+        ...sourceRest,
+        title: mutation.title,
+        ...(mutation.author !== undefined ? { author: mutation.author } : {}),
+      };
+      return {
+        ...doc,
+        source,
+        adaptation: mutation.adaptation,
+      };
+    }
+    case "edit_beat": {
+      const index = doc.scenes.findIndex((scene) => scene.id === mutation.sceneId);
+      if (index < 0 || mutation.beatIndex < 0 || mutation.beatIndex >= doc.scenes[index].beats.length) return doc;
+      const scene = doc.scenes[index];
+      const beats = scene.beats.slice();
+      beats[mutation.beatIndex] = mutation.beat;
+      const scenes = doc.scenes.slice();
+      scenes[index] = { ...scene, beats };
+      return { ...doc, scenes };
+    }
+    case "set_property": {
+      const updateProperties = (properties: Properties | undefined): Properties | undefined => {
+        if (mutation.action === "delete") {
+          if (!properties || !Object.prototype.hasOwnProperty.call(properties, mutation.key)) return properties;
+          const next = { ...properties };
+          delete next[mutation.key];
+          return next;
+        }
+        return { ...(properties ?? {}), [mutation.key]: mutation.value ?? null };
+      };
+      if (mutation.targetKind === "entity") {
+        const index = doc.entities.findIndex((entity) => entity.id === mutation.id);
+        if (index < 0) return doc;
+        const entity = doc.entities[index];
+        const nextProperties = updateProperties(entity.properties);
+        if (nextProperties === entity.properties) return doc;
+        const entities = doc.entities.slice();
+        entities[index] = { ...entity, properties: nextProperties ?? {} };
+        return { ...doc, entities };
+      }
+      const index = doc.relations.findIndex((relation) => relation.id === mutation.id);
+      if (index < 0) return doc;
+      const relation = doc.relations[index];
+      const nextProperties = updateProperties(relation.properties);
+      if (nextProperties === relation.properties) return doc;
+      const relations = doc.relations.slice();
+      relations[index] = nextProperties === undefined ? { ...relation } : { ...relation, properties: nextProperties };
+      return { ...doc, relations };
+    }
+    case "upsert_entity": {
+      const index = doc.entities.findIndex((entity) => entity.id === mutation.entity.id);
+      const entities = doc.entities.slice();
+      if (index >= 0) entities[index] = mutation.entity;
+      else entities.push(mutation.entity);
+      return { ...doc, entities };
+    }
+    case "delete_entity": {
+      const next = withoutEntity(doc, mutation.id);
+      return {
+        ...doc,
+        entities: next.entities.length === doc.entities.length ? doc.entities : next.entities,
+        relations: next.relations.length === doc.relations.length ? doc.relations : next.relations,
+        scenes: next.scenes.every((scene, index) => scene === doc.scenes[index]) ? doc.scenes : next.scenes,
+      };
+    }
+    case "upsert_relation": {
+      const index = doc.relations.findIndex((relation) => relation.id === mutation.relation.id);
+      const relations = doc.relations.slice();
+      if (index >= 0) relations[index] = mutation.relation;
+      else relations.push(mutation.relation);
+      return { ...doc, relations };
+    }
+    case "delete_relation": {
+      const relations = doc.relations.filter((relation) => relation.id !== mutation.id);
+      return relations.length === doc.relations.length ? doc : { ...doc, relations };
+    }
+    case "upsert_scene": {
+      const index = doc.scenes.findIndex((scene) => scene.id === mutation.scene.id);
+      const scenes = doc.scenes.slice();
+      if (index >= 0) scenes[index] = mutation.scene;
+      else scenes.push(mutation.scene);
+      const covered = new Set(mutation.scene.source_chapters);
+      let chaptersChanged = false;
+      const chapters = doc.source.chapters.map((chapter) => {
+        if (!covered.has(chapter.index) || chapter.adaptation !== null) return chapter;
+        chaptersChanged = true;
+        const { adaptation: _adaptation, review_note: _reviewNote, ...resolved } = chapter;
+        return resolved;
+      });
+      return {
+        ...doc,
+        ...(chaptersChanged ? { source: { ...doc.source, chapters } } : {}),
+        scenes,
+      };
+    }
+    case "delete_scene": {
+      const scenes = doc.scenes.filter((scene) => scene.id !== mutation.id);
+      return scenes.length === doc.scenes.length ? doc : { ...doc, scenes };
+    }
+  }
+}
+
 function changedScenes(before: ScreenplayDocument | null, after: ScreenplayDocument) {
   const previous = new Map(before?.scenes.map(scene => [scene.id, scene]));
   return after.scenes.filter(scene => {
@@ -56,7 +206,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
   // Retire the live surface in the same paint as the selected, committed scene.
   useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
-  async function run(data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) {
+  const run = useCallback(async (data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) => {
     if (controller.current) return;
     const ctrl = new AbortController();
     controller.current = ctrl;
@@ -120,8 +270,10 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
     publish();
     let reviewed = 0;
     let latestScene: string | undefined;
+    let streamed = false;
     function onEvent(event: AgentStreamEvent) {
       if (ctrl.signal.aborted) return;
+      if (event.type !== "done") streamed = true;
       switch (event.type) {
         case "patch":
           live.push(event);
@@ -133,7 +285,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
           if (request.kind === "auto") live.push(event);
           break;
         case "tool_start": {
-          if (event.name === "start_writing") { setStatus(event.desc || event.label); break; }
+          if (event.name === "start_writing" || event.name === "draft_chapters") { setStatus(event.desc || event.label); break; }
           const line = event.desc || [event.label, event.detail].filter(Boolean).join(" · ");
           if (event.name !== "finish") operation = line;
           activity(line);
@@ -142,7 +294,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
         }
         case "tool_end":
           live.complete(event.id, event.ok);
-          if (event.ok && (event.name === "start_writing" || event.name === "finish")) break;
+          if (event.ok && (event.name === "start_writing" || event.name === "draft_chapters" || event.name === "finish")) break;
           log({ desc: event.desc || event.label, detail: event.detail, ok: event.ok });
           if (event.detail) activity(event.detail);
           if (event.excerpt) activity(event.excerpt);
@@ -178,6 +330,12 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
           if (latest) latestScene = latest.id;
           break;
         }
+        case "mutation":
+          current = applyMutation(current ?? initialDocument(payload), event.mutation);
+          setTouched(event.touched);
+          publish(current);
+          if (event.touched?.kind === "scene" && event.touched.id) latestScene = event.touched.id;
+          break;
         case "state":
           current = event.screenplay;
           setTouched(event.touched);
@@ -226,7 +384,9 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
             updatedText = value;
           }
           record = { ...record, replacement: result.replacement };
-        } else current = result.screenplay;
+        } else if (!streamed || !current) {
+          current = result.screenplay;
+        }
         if (current) {
           const metadata = draftFromScript(current, updatedDraft.rawText);
           if (metadata.title !== payload.source.title || metadata.author !== payload.source.author || metadata.style !== payload.adaptation.style ||
@@ -249,6 +409,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       setStream([]);
       setTouched(undefined);
     }
-  }
-  return { run, status, touched, reading, stream, live, stop: () => controller.current?.abort() };
+  }, [setData, showScene, live]);
+  const stop = useCallback(() => { controller.current?.abort(); }, []);
+  return { run, status, touched, reading, stream, live, stop };
 }
