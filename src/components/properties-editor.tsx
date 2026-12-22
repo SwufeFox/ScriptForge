@@ -1,7 +1,8 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
+import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { CircleDashed, Plus, Trash } from "@appica/icons-react";
 import { nextPropertyKey, parsePropertyInput, propertyText } from "../lib/screenplay-helpers";
@@ -27,16 +28,62 @@ export function PropertiesEditor({
   const preview = edit?.field === "property" && edit.id === owner.id ? edit : undefined;
   const entries = Object.entries(properties);
 
-  function renameKey(oldKey: string, newKey: string) {
+  const [prevOwnerId, setPrevOwnerId] = useState(owner.id);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [rowKeys, setRowKeys] = useState<Record<string, string>>({});
+  const [nextRowId, setNextRowId] = useState(1);
+
+  if (prevOwnerId !== owner.id) {
+    setPrevOwnerId(owner.id);
+    setDrafts({});
+    setErrors({});
+    setRowKeys({});
+  }
+
+  function clearRowState(key: string) {
+    setDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function renameKey(oldKey: string, newKey: string): boolean {
     const trimmed = newKey.trim();
-    if (!trimmed || trimmed === oldKey || Object.prototype.hasOwnProperty.call(properties, trimmed)) {
-      return;
+    if (!trimmed) {
+      setErrors((prev) => ({ ...prev, [oldKey]: "属性名不能为空" }));
+      return false;
     }
+    if (trimmed === oldKey) {
+      clearRowState(oldKey);
+      return true;
+    }
+    if (Object.prototype.hasOwnProperty.call(properties, trimmed)) {
+      setErrors((prev) => ({ ...prev, [oldKey]: "属性名已存在" }));
+      return false;
+    }
+    setRowKeys((prev) => {
+      const stableKey = prev[oldKey] ?? oldKey;
+      const next = { ...prev };
+      delete next[oldKey];
+      next[trimmed] = stableKey;
+      return next;
+    });
+    clearRowState(oldKey);
     const next: Properties = {};
     for (const [key, value] of entries) {
       next[key === oldKey ? trimmed : key] = value;
     }
     onChange(next);
+    return true;
   }
 
   function updateValue(key: string, raw: string) {
@@ -44,13 +91,25 @@ export function PropertiesEditor({
   }
 
   function removeKey(key: string) {
+    clearRowState(key);
+    setRowKeys((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     const next = { ...properties };
     delete next[key];
     onChange(next);
   }
 
   function addProperty() {
-    onChange({ ...properties, [nextPropertyKey(properties)]: "" });
+    const newKey = nextPropertyKey(properties);
+    if (Object.values(rowKeys).includes(newKey)) {
+      setRowKeys((prev) => ({ ...prev, [newKey]: `${newKey}#${nextRowId}` }));
+      setNextRowId((id) => id + 1);
+    }
+    onChange({ ...properties, [newKey]: "" });
   }
 
   return (
@@ -73,47 +132,77 @@ export function PropertiesEditor({
         </button>
       ) : (
         <div className="space-y-1.5">
-          {entries.map(([key, value]) => (
-            <div data-working={running && target?.id === owner.id && target?.property === key || undefined}
-              className="group grid grid-cols-[minmax(0,0.42fr)_minmax(0,0.58fr)_auto_auto_auto] items-center gap-1 rounded-lg" key={key}>
-              <Input
-                aria-label="属性名"
-                className="font-mono text-xs"
-                defaultValue={key}
-                inputSize="sm"
-                onBlur={(event) => renameKey(key, event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-              <Input
-                aria-label="属性值"
-                inputSize="sm"
-                onChange={(event) => updateValue(key, event.target.value)}
-                placeholder={value === null ? "未知" : "属性值"}
-                readOnly={running}
-                data-live-edit={preview?.property === key || undefined}
-                value={preview?.property === key ? preview.text : value === null ? "" : propertyText(value)}
-              />
-              <DirectEdit compact label={`让助手修改${key}`} target={{ ...owner, property: key, label: `${owner.label} · ${key}`, excerpt: value === null ? "未知" : propertyText(value) }} />
-              <Button aria-label={`将${key}标为未知`} title="标为未知" size="icon-sm" variant="ghost" type="button"
-                aria-pressed={value === null} onClick={() => onChange({ ...properties, [key]: null })}>
-                <CircleDashed />
-              </Button>
-              <Button
-                aria-label={`删除属性 ${key}`}
-                className="text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100 hover:bg-error-soft hover:text-error-emphasis"
-                onClick={() => removeKey(key)}
-                size="icon-sm"
-                type="button"
-                variant="ghost"
+          {entries.map(([key, value], index) => {
+            const draftValue = drafts[key] ?? key;
+            const keyError = errors[key] ?? "";
+            const rowKey = rowKeys[key] ?? key;
+            const rowNumber = index + 1;
+            return (
+              <div
+                data-working={running && target?.id === owner.id && target?.property === key || undefined}
+                className="group grid grid-cols-[minmax(0,0.42fr)_minmax(0,0.58fr)_auto_auto_auto] items-start gap-1 rounded-lg"
+                key={rowKey}
               >
-                <Trash />
-              </Button>
-            </div>
-          ))}
+                <Field className="min-w-0" invalid={Boolean(keyError)}>
+                  <FieldLabel className="sr-only">第 {rowNumber} 项属性名（{key}）</FieldLabel>
+                  <Input
+                    className="font-mono text-xs"
+                    inputSize="sm"
+                    value={draftValue}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setDrafts((prev) => ({ ...prev, [key]: nextValue }));
+                      if (errors[key]) {
+                        setErrors((prev) => {
+                          const next = { ...prev };
+                          delete next[key];
+                          return next;
+                        });
+                      }
+                    }}
+                    onBlur={(event) => renameKey(key, event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        renameKey(key, event.currentTarget.value);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        clearRowState(key);
+                      }
+                    }}
+                  />
+                  <FieldError match={Boolean(keyError)}>{keyError}</FieldError>
+                </Field>
+                <Field className="min-w-0">
+                  <FieldLabel className="sr-only">第 {rowNumber} 项属性值（{key}）</FieldLabel>
+                  <Input
+                    inputSize="sm"
+                    onChange={(event) => updateValue(key, event.target.value)}
+                    placeholder={value === null ? "未知" : "属性值"}
+                    readOnly={running}
+                    data-live-edit={preview?.property === key || undefined}
+                    value={preview?.property === key ? preview.text : value === null ? "" : propertyText(value)}
+                  />
+                </Field>
+                <DirectEdit compact label={`让助手修改${key}`} target={{ ...owner, property: key, label: `${owner.label} · ${key}`, excerpt: value === null ? "未知" : propertyText(value) }} />
+                <Button aria-label={`将${key}标为未知`} title="标为未知" size="icon-sm" variant="ghost" type="button"
+                  aria-pressed={value === null} onClick={() => onChange({ ...properties, [key]: null })}>
+                  <CircleDashed />
+                </Button>
+                <Button
+                  aria-label={`删除属性 ${key}`}
+                  className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
+                  onClick={() => removeKey(key)}
+                  size="icon-sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash />
+                </Button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
