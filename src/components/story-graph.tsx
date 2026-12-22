@@ -196,6 +196,7 @@ export function StoryGraph({
   touched,
 }: StoryGraphProps) {
   const { running, target } = useDirection();
+  const inspectorHeadingId = useId();
   const [viewMode, setViewMode] = useState<"graph" | "list">(() => {
     const compact = window.matchMedia("(max-width: 48rem)").matches;
     return screenplay.entities.length > (compact ? 9 : 32) ? "list" : "graph";
@@ -570,6 +571,7 @@ export function StoryGraph({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
+      <h1 className="sr-only">关系图谱</h1>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 max-lg:basis-full">
           <ToggleGroup aria-label="图谱视图" className="shrink-0" value={[viewMode]} onValueChange={value => { if (value[0] === "graph" || value[0] === "list") setViewMode(value[0]); }}>
@@ -1112,6 +1114,7 @@ export function StoryGraph({
           <div className="grid min-h-0 grid-cols-1 gap-3 max-md:grid-rows-2 md:grid-cols-2">
             <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
               <div className="space-y-1.5">
+                <h2 className="px-3 pt-1 pb-0.5 text-xs font-medium text-foreground-muted">实体列表</h2>
                 {matches.length === 0 && <p className="py-8 text-center text-sm text-foreground-muted">没有匹配的实体</p>}
                 {matches.map((entity) => {
                   const style = getEntityTypeStyle(entity.type, entityTypes);
@@ -1148,6 +1151,7 @@ export function StoryGraph({
 
             <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
               <div className="space-y-1.5">
+                <h2 className="px-3 pt-1 pb-0.5 text-xs font-medium text-foreground-muted">关系列表</h2>
                 {visibleRelations.length === 0 ? (
                   <p className="py-10 text-center text-xs text-foreground-muted">暂无关系</p>
                 ) : (
@@ -1183,7 +1187,7 @@ export function StoryGraph({
 
         {/* Floating On-Demand Inspector Sheet (Only visible when a node or edge is selected) */}
         {hasSelection ? (
-        <aside data-working={running && target?.id === (selectedEntity?.id ?? selectedRelation?.id) || undefined} className="sf-inspector sf-animate-in absolute inset-y-3 right-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl">
+        <aside aria-labelledby={inspectorHeadingId} data-working={running && target?.id === (selectedEntity?.id ?? selectedRelation?.id) || undefined} className="sf-inspector sf-animate-in absolute inset-y-3 right-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl">
           {selectedEntity ? (
             <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-4 p-4">
@@ -1194,6 +1198,7 @@ export function StoryGraph({
                         getEntityTypeStyle(selectedEntity.type, entityTypes).dotClass
                       }`}
                     />
+                    <h2 id={inspectorHeadingId} className="text-xs font-medium text-foreground-muted">实体详情</h2>
                     <DirectEdit label="修改实体" target={{ kind: "entity", id: selectedEntity.id, label: selectedEntity.name }} />
                   </div>
                   <Button
@@ -1250,7 +1255,7 @@ export function StoryGraph({
                 {/* Connected Relations */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground-muted">关系连接</span>
+                    <h3 className="text-xs font-medium text-foreground-muted">关系连接</h3>
                     <Button
                       disabled={screenplay.entities.length < 2}
                       onClick={() =>
@@ -1322,7 +1327,7 @@ export function StoryGraph({
                     <>
                       <Separator />
                       <div className="space-y-2">
-                        <span className="text-xs font-medium text-foreground-muted">关联场景</span>
+                        <h3 className="text-xs font-medium text-foreground-muted">关联场景</h3>
                         <div className="flex flex-wrap gap-1.5">
                           {scenes.map((scene) => (
                             <Chip
@@ -1413,7 +1418,10 @@ export function StoryGraph({
             <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-4 p-4">
                 <div className="flex items-start justify-between gap-2">
-                  <DirectEdit label="修改关系" target={{ kind: "relation", id: selectedRelation.id, label: `${getEntityLabel(screenplay.entities, selectedRelation.from)} · ${selectedRelation.type} · ${getEntityLabel(screenplay.entities, selectedRelation.to)}` }} />
+                  <div className="flex items-center gap-2">
+                    <h2 id={inspectorHeadingId} className="text-xs font-medium text-foreground-muted">关系详情</h2>
+                    <DirectEdit label="修改关系" target={{ kind: "relation", id: selectedRelation.id, label: `${getEntityLabel(screenplay.entities, selectedRelation.from)} · ${selectedRelation.type} · ${getEntityLabel(screenplay.entities, selectedRelation.to)}` }} />
+                  </div>
                   <Button
                     aria-label="关闭检查器"
                     onClick={() => onSelectRelation(null)}

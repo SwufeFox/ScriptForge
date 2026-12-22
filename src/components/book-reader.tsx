@@ -132,7 +132,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   }
   const directory = <Directory visible={visible} searching={searching} totalCount={book.chapters.length} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} />;
   return <div className="reading-room">
-    <aside className="book-sidebar">{directory}</aside>
+    <aside className="book-sidebar" aria-label="章节目录侧栏">{directory}</aside>
     <Drawer side="left" open={drawer} onOpenChange={setDrawer}>
       <DrawerContent className="w-[min(90vw,22rem)]" closeLabel="关闭目录"><DrawerTitle className="sr-only">目录</DrawerTitle>{drawer && directory}</DrawerContent>
     </Drawer>
@@ -153,7 +153,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
             {heading.number && <p className="section-number">{heading.number}</p>}
             <h1>{heading.name.split(/[\s　]+/).map((x, i) => <span key={i}>{x}</span>)}</h1>
           </header>
-          {reviews.has(index) && <aside className="chapter-review"><strong>待核对</strong>{reviews.get(index)}</aside>}
+          {reviews.has(index) && <aside className="chapter-review" aria-label="本章待核对说明"><strong>待核对</strong>{reviews.get(index)}</aside>}
           <div className="reading-text" tabIndex={0} aria-label="本章原文">{content}</div>
           {index < book.chapters.length && <Button variant="ghost" className="mt-8" onClick={() => pick(index + 1)}>下一篇 <ArrowRight data-icon="end" /></Button>}
         </article>
