@@ -9,7 +9,7 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { readWorkspace, saveWorkspace, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
@@ -60,7 +60,13 @@ export function Workspace() {
     setFocusRequest(value => value + 1);
   }, []);
   const [dragging, setDragging] = useState(false);
-  const lastSaved = useRef<Snapshot | null>(null);
+  const mountedRef = useRef(true);
+  const wasRunning = useRef(false);
+  const [saver] = useState(() => createWorkspaceSaver({
+    onStatus: status => {
+      if (mountedRef.current) setSaved(status);
+    },
+  }));
   const files = useRef<HTMLInputElement>(null);
   const handleAgentError = useCallback((err: unknown) => {
     if (!isHttpError(err)) return;
@@ -130,21 +136,23 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (!ready || data === initial && !lastSaved.current) return;
-    let active = true;
-    const save = () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("pagehide", save);
-      void saveWorkspace(data, lastSaved.current).then(() => {
-        lastSaved.current = data;
-        if (active) setSaved("saved");
-      }).catch(() => { if (active) setSaved("failed"); });
+    mountedRef.current = true;
+    const onPageHide = () => { void saver.flush(); };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("pagehide", onPageHide);
+      saver.dispose();
     };
-    setSaved("idle");
-    const timer = window.setTimeout(save, running ? 0 : 180);
-    window.addEventListener("pagehide", save);
-    return () => { active = false; window.clearTimeout(timer); window.removeEventListener("pagehide", save); };
-  }, [data, ready, running]);
+  }, [saver]);
+
+  useEffect(() => {
+    const stopped = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!ready || (data === initial && !saver.hasSaved())) return;
+    saver.schedule(data, { streaming: running });
+    if (stopped) void saver.flush();
+  }, [data, ready, running, saver]);
 
   function navigate(next: StudioTab) {
     live.follow(false);
