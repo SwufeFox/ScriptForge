@@ -96,11 +96,12 @@ export function getIndexedEntityTypeStyle(type: string, index: EntityPreviewInde
 }
 
 export function getIndexedEntityLabel(
-  index: EntityPreviewIndex,
+  source: EntityPreviewIndex | ReadonlyMap<string, ScreenplayEntity>,
   entityId?: string | null,
 ): string {
   if (!entityId) return "";
-  const found = index.entitiesById.get(entityId);
+  const entitiesById = "entitiesById" in source ? source.entitiesById : source;
+  const found = entitiesById.get(entityId);
   return found ? found.name || found.id : entityId;
 }
 

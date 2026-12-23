@@ -90,7 +90,7 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { SelectableRowButton, StatusRegion } from "./a11y-primitives";
+import { buildAccessibleLabel, SelectableRowButton, StatusRegion } from "./a11y-primitives";
 import { ToggleChip } from "./toggle-chip";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
@@ -270,8 +270,9 @@ interface GraphNodeProps {
   pos: NodePos;
   style: TypeVisualStyle;
   degree: number;
+  descId: string;
+  minNodeHitRadius: number;
   isSelected: boolean;
-  connectMode: "none" | "source" | "target";
   isLive: boolean;
   dimmed: boolean;
   tabIndex: 0 | -1;
@@ -294,8 +295,9 @@ const GraphNode = memo(function GraphNode({
   pos,
   style,
   degree,
+  descId,
+  minNodeHitRadius,
   isSelected,
-  connectMode,
   isLive,
   dimmed,
   tabIndex,
@@ -308,19 +310,14 @@ const GraphNode = memo(function GraphNode({
   onNodePointerLeave,
 }: GraphNodeProps) {
   const radius = Math.min(28, 17 + degree * 2);
+  const hitRadius = Math.max(radius, minNodeHitRadius);
   const nodeItemId = `node:${entity.id}`;
   const nodeName = entity.name || entity.id;
-  const nodeType = entity.type || "实体";
-  const connectHint =
-    connectMode === "source"
-      ? "，当前连线起点"
-      : connectMode === "target"
-        ? "，按 Enter 或空格完成连线"
-        : "";
 
   return (
     <g
-      aria-label={`${nodeName}，类型：${nodeType}，${degree} 条关系${connectHint}`}
+      aria-describedby={descId}
+      aria-label={buildAccessibleLabel([nodeName, entity.type])}
       aria-pressed={isSelected}
       className="sf-graph-item cursor-pointer transition-opacity"
       onClick={(event) => {
@@ -338,6 +335,7 @@ const GraphNode = memo(function GraphNode({
       tabIndex={tabIndex}
       transform={`translate(${pos.x} ${pos.y})`}
     >
+      <circle fill="transparent" r={hitRadius} />
       <circle
         className="sf-graph-focus-outer"
         fill="none"
@@ -447,9 +445,11 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   onEdgeClick,
 }: StoryGraphCanvasProps) {
   const graphHelpId = useId();
+  const nodeDescPrefix = useId();
   const [hoveredEntityId, setHoveredEntityId] = useState<string | null>(null);
   const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [svgScale, setSvgScale] = useState(1);
 
   const panRef = useRef(pan);
   panRef.current = pan;
@@ -651,7 +651,29 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     [onEdgeClick],
   );
 
-  const minHitSize = Math.ceil(24 / zoom);
+  const hasGraphCanvas = filteredEntities.length > 0;
+
+  useEffect(() => {
+    if (!hasGraphCanvas) return;
+    const svg = svgRef.current;
+    if (!svg) return;
+    const updateScale = () => {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const next = Math.min(rect.width / CANVAS_W, rect.height / CANVAS_H);
+        setSvgScale((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+      }
+    };
+    updateScale();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateScale);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [hasGraphCanvas, svgRef]);
+
+  const effectiveScale = Math.max(0.05, svgScale * zoom);
+  const minHitSize = Math.min(144, Math.ceil(24 / effectiveScale));
+  const minNodeHitRadius = Math.min(72, Math.ceil(12 / effectiveScale));
 
   return (
     <div className="relative min-h-0 overflow-hidden rounded-xl border border-border bg-background">
@@ -671,6 +693,24 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
           <p className="sr-only" id={graphHelpId}>
             使用方向键在故事图谱的节点和关系之间切换焦点，按 Enter 或空格选中节点或完成连线，按 Shift 加方向键微调已选节点位置，按 Delete 或 Backspace 删除已选项。
           </p>
+          <div className="sr-only">
+            {filteredEntities.map((entity, index) => {
+              if (!positions[entity.id]) return null;
+              const degree = degreeMap.get(entity.id) ?? 0;
+              const isConnectSource = connectFromId === entity.id;
+              const nodeType = entity.type || "实体";
+              const connectHint = isConnectSource
+                ? "，当前连线起点"
+                : connectFromId
+                  ? "，按 Enter 或空格完成连线"
+                  : "";
+              return (
+                <span id={`${nodeDescPrefix}-${index}`} key={entity.id}>
+                  {`类型：${nodeType}，${degree} 条关系${connectHint}`}
+                </span>
+              );
+            })}
+          </div>
           <svg
             aria-describedby={graphHelpId}
             aria-label="故事图谱"
@@ -766,34 +806,30 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
               })}
 
               {/* Nodes */}
-              {filteredEntities.map((entity) => {
+              {filteredEntities.map((entity, index) => {
                 const pos = positions[entity.id];
                 if (!pos) return null;
                 const style = getIndexedEntityTypeStyle(entity.type, entityIndex);
                 const degree = degreeMap.get(entity.id) ?? 0;
                 const isSelected = selectedEntityId === entity.id;
-                const connectMode =
-                  connectFromId === entity.id
-                    ? "source"
-                    : connectFromId
-                      ? "target"
-                      : "none";
                 const isLive =
                   (touched?.kind === "entity" && touched.id === entity.id) ||
                   (running && target?.kind === "entity" && target.id === entity.id);
                 const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
                 const nodeItemId = `node:${entity.id}`;
+                const nodeDescId = `${nodeDescPrefix}-${index}`;
 
                 return (
                   <GraphNode
-                    connectMode={connectMode}
                     degree={degree}
+                    descId={nodeDescId}
                     dimmed={dimmed}
                     entity={entity}
                     isLive={isLive}
                     isSelected={isSelected}
                     itemRef={graphRoving.registerItem(nodeItemId)}
                     key={entity.id}
+                    minNodeHitRadius={minNodeHitRadius}
                     onNodeClick={onNodeClick}
                     onNodeFocus={graphRoving.setActiveId}
                     onNodeKeyDown={handleNodeKeyDown}
@@ -812,7 +848,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
           {/* Canvas pan and zoom controls overlay */}
           <Toolbar
             aria-label="画布控制"
-            className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md"
+            className="absolute right-3 bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md sm:right-auto"
           >
             <ToolbarGroup aria-label="平移画布" className="gap-0.5">
               <ToolbarButton
@@ -861,7 +897,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                 }
               />
             </ToolbarGroup>
-            <ToolbarSeparator orientation="vertical" />
+            <ToolbarSeparator className="max-sm:hidden" orientation="vertical" />
             <ToolbarGroup aria-label="缩放画布" className="items-center gap-0.5">
               <ToolbarButton
                 aria-label="缩小"
@@ -1457,7 +1493,7 @@ export function StoryGraph({
 }: StoryGraphProps) {
   const { running, target } = useDirection();
   const [viewMode, setViewMode] = useState<"graph" | "list">(() => {
-    const compact = window.matchMedia("(max-width: 48rem)").matches;
+    const compact = typeof window !== "undefined" && window.matchMedia("(max-width: 48rem)").matches;
     return screenplay.entities.length > (compact ? 9 : 32) ? "list" : "graph";
   });
   const [typeFilters, setTypeFilters] = useState<string[]>([]);
@@ -1475,7 +1511,11 @@ export function StoryGraph({
   const canvasActionsRef = useRef<CanvasActionsHandle | null>(null);
   const positionStoreRef = useRef<NodePositionStore | null>(null);
   if (!positionStoreRef.current) {
-    positionStoreRef.current = createNodePositionStore();
+    positionStoreRef.current = createNodePositionStore(
+      viewMode === "graph"
+        ? computeInitialLayout(screenplay.entities, screenplay.relations)
+        : {},
+    );
   }
   const positionStore = positionStoreRef.current;
 
@@ -1839,7 +1879,7 @@ export function StoryGraph({
     <div className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
       <h1 className="sr-only">关系图谱</h1>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 max-lg:basis-full">
+        <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-2 max-lg:basis-full">
           <ToggleGroup
             aria-label="图谱视图"
             className="shrink-0"
@@ -1868,7 +1908,7 @@ export function StoryGraph({
             />
           </ToggleGroup>
           {entityTypes.length > 0 ? (
-            <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 *:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 max-sm:basis-full *:shrink-0">
               <ToggleChip
                 onClick={() => setTypeFilters([])}
                 pressed={typeFilters.length === 0}
@@ -1901,8 +1941,8 @@ export function StoryGraph({
           ) : null}
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5 max-lg:w-full">
-          <div className="relative min-w-0 flex-1 lg:w-44">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-lg:w-full">
+          <div className="relative min-w-[6.5rem] flex-1 lg:w-44">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-muted" />
             <Input
               aria-label="筛选实体"
