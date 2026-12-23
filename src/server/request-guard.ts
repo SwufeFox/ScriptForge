@@ -7,9 +7,12 @@ const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_CONCURRENT_STREAMS = 2;
 const DEFAULT_AUTH_RATE_LIMIT_MAX = 15;
 const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_TRUSTED_PROXY_HOPS = 1;
+const MAX_CLIENT_ID_LENGTH = 64;
 export const MAX_TRACKED_CLIENTS = 2_000;
-const MAX_CLIENT_IP_LENGTH = 64;
 const PRUNE_INTERVAL_MS = 5_000;
+
+export type TrustedProxyMode = "none" | "cloudflare" | "xff";
 
 interface RateLimitState {
   windows: Map<string, number[]>;
@@ -40,6 +43,10 @@ export function resetRateLimitStateForTests(): void {
   state.windows.clear();
   state.activeStreams.clear();
   state.lastPruneAt = 0;
+}
+
+export function getTrackedWindowCountForTests(): number {
+  return getRateLimitState().windows.size;
 }
 
 function readPositiveInt(value: string | undefined, fallback: number): number {
@@ -139,27 +146,55 @@ export function checkJsonContentType(request: Request): NextResponse | null {
   return null;
 }
 
-function extractFirstHeaderValue(value: string | null): string {
-  if (!value) return "";
-  const commaIndex = value.indexOf(",");
-  return (commaIndex === -1 ? value : value.slice(0, commaIndex)).trim();
+export function getTrustedProxyMode(): TrustedProxyMode {
+  const raw = process.env.SCRIPTFORGE_TRUSTED_PROXY?.trim().toLowerCase();
+  if (raw === "cloudflare" || raw === "xff" || raw === "none") {
+    return raw;
+  }
+  return "none";
 }
 
-function normalizeClientIp(rawIp: string): string {
-  if (rawIp.length <= MAX_CLIENT_IP_LENGTH) {
-    return rawIp;
+export function getTrustedProxyHops(): number {
+  return readPositiveInt(process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS, DEFAULT_TRUSTED_PROXY_HOPS);
+}
+
+function normalizeIdentifierPart(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\x00-\x1f\x7f]+/g, "");
+  if (cleaned.length === 0) return null;
+  if (cleaned.length <= MAX_CLIENT_ID_LENGTH) {
+    return cleaned;
   }
-  const digest = createHash("sha256").update(rawIp).digest("hex");
+  const digest = createHash("sha256").update(cleaned).digest("hex");
   return `sha256:${digest}`;
 }
 
 export function getClientIdentifier(request: Request, suffix = ""): string {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  const forwardedFor = extractFirstHeaderValue(request.headers.get("x-forwarded-for"));
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  const rawIp = cfIp || forwardedFor || realIp || "local";
-  const ip = normalizeClientIp(rawIp);
-  return suffix ? `${ip}:${suffix}` : ip;
+  const mode = getTrustedProxyMode();
+  let ip: string | null = null;
+
+  if (mode === "cloudflare") {
+    ip = normalizeIdentifierPart(request.headers.get("cf-connecting-ip"));
+  } else if (mode === "xff") {
+    const rawXff = request.headers.get("x-forwarded-for");
+    if (rawXff) {
+      const entries = rawXff
+        .split(",")
+        .map((entry) => normalizeIdentifierPart(entry))
+        .filter((entry): entry is string => entry !== null);
+      const hops = getTrustedProxyHops();
+      if (entries.length >= hops) {
+        ip = entries[entries.length - hops] ?? null;
+      }
+    }
+  }
+
+  const resolvedIp = ip || "local";
+  const normalizedSuffix = normalizeIdentifierPart(suffix);
+  return normalizedSuffix ? `${resolvedIp}:${normalizedSuffix}` : resolvedIp;
 }
 
 function pruneWindows(state: RateLimitState, now: number, windowMs: number): void {
@@ -302,7 +337,8 @@ export async function guardGenerateRequest(
     DEFAULT_MAX_CONCURRENT_STREAMS,
   );
 
-  const clientKey = `gen:${getClientIdentifier(request, auth.payload.sub)}`;
+  const subject = normalizeIdentifierPart(auth.payload.sub) ?? "studio";
+  const clientKey = `gen:${subject}:${auth.sessionId}`;
   const state = getRateLimitState();
 
   const currentConcurrent = state.activeStreams.get(clientKey) ?? 0;
