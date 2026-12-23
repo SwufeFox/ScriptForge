@@ -81,6 +81,10 @@ import {
   createGraphMembershipKey,
   createNodePositionStore,
 } from "../lib/story-graph-utils";
+import {
+  getSurvivingFocusCandidates,
+  useFocusRestoration,
+} from "../lib/use-focus-restoration";
 import { useRovingFocus } from "../lib/use-roving-focus";
 import type { AgentTarget, TouchedTarget } from "../types/api";
 import type {
@@ -108,6 +112,13 @@ interface StoryGraphProps {
 
 interface CanvasActionsHandle {
   resetView: () => void;
+  focusItem: (id: string) => boolean;
+  getItemIds: () => readonly string[];
+}
+
+interface ListActionsHandle {
+  focusItem: (id: string) => boolean;
+  getItemIds: () => readonly string[];
 }
 
 interface GraphEdgeProps {
@@ -118,14 +129,16 @@ interface GraphEdgeProps {
   fromLabel: string;
   toLabel: string;
   isSelected: boolean;
-  isConnected: boolean;
+  isDimmed: boolean;
+  isItemFocused: boolean;
   emphasized: boolean;
   isLive: boolean;
   minHitSize: number;
   tabIndex: 0 | -1;
   itemRef: (node: SVGGElement | null) => void;
+  onEdgeBlur: (itemId: string) => void;
   onEdgeClick: (relId: string) => void;
-  onEdgeFocus: (itemId: string) => void;
+  onEdgeFocus: (itemId: string, element: SVGGElement) => void;
   onEdgeKeyDown: (relId: string, itemId: string, event: ReactKeyboardEvent<SVGGElement>) => void;
 }
 
@@ -137,12 +150,14 @@ const GraphEdge = memo(function GraphEdge({
   fromLabel,
   toLabel,
   isSelected,
-  isConnected,
+  isDimmed,
+  isItemFocused,
   emphasized,
   isLive,
   minHitSize,
   tabIndex,
   itemRef,
+  onEdgeBlur,
   onEdgeClick,
   onEdgeFocus,
   onEdgeKeyDown,
@@ -169,15 +184,15 @@ const GraphEdge = memo(function GraphEdge({
     <g
       aria-label={`关系：${fromLabel} ${relType} ${toLabel}`}
       aria-pressed={isSelected}
-      className="sf-graph-item cursor-pointer transition-opacity"
+      className="sf-graph-item cursor-pointer"
+      onBlur={() => onEdgeBlur(edgeItemId)}
       onClick={(event) => {
         event.stopPropagation();
         onEdgeClick(rel.id);
       }}
-      onFocus={() => onEdgeFocus(edgeItemId)}
+      onFocus={(event) => onEdgeFocus(edgeItemId, event.currentTarget)}
       onKeyDown={(event) => onEdgeKeyDown(rel.id, edgeItemId, event)}
       onPointerDown={(event) => event.stopPropagation()}
-      opacity={isConnected ? 1 : 0.16}
       ref={itemRef}
       role="button"
       tabIndex={tabIndex}
@@ -200,17 +215,30 @@ const GraphEdge = memo(function GraphEdge({
         className="sf-graph-focus-inner"
         d={d}
         fill="none"
-        stroke="var(--color-primary)"
+        stroke="var(--focus-ring)"
         strokeWidth={3}
       />
       <path
         d={d}
         fill="none"
-        markerEnd={emphasized ? "url(#sf-arrow-active)" : "url(#sf-arrow)"}
-        stroke={emphasized ? "var(--color-primary)" : "var(--color-border-strong)"}
+        markerEnd={
+          emphasized
+            ? "url(#sf-arrow-active)"
+            : isDimmed
+              ? "url(#sf-arrow-muted)"
+              : "url(#sf-arrow)"
+        }
+        stroke={
+          emphasized
+            ? "var(--color-primary)"
+            : isDimmed
+              ? "var(--color-border)"
+              : "var(--color-border-strong)"
+        }
         strokeDasharray={isLive ? "5 4" : undefined}
+        strokeOpacity={isDimmed ? 0.65 : 1}
         className={isLive ? "live-link" : undefined}
-        strokeWidth={emphasized ? 2 : 1.35}
+        strokeWidth={emphasized ? 2 : isDimmed ? 1.25 : 1.35}
       />
       <g transform={`translate(${labelX} ${labelY})`}>
         <rect
@@ -226,7 +254,7 @@ const GraphEdge = memo(function GraphEdge({
           height={26}
           rx={9}
           stroke="var(--color-background)"
-          strokeWidth={5}
+          strokeWidth={5.5}
           width={labelWidth + 6}
           x={-labelWidth / 2 - 3}
           y={-13}
@@ -236,8 +264,8 @@ const GraphEdge = memo(function GraphEdge({
           fill="none"
           height={26}
           rx={9}
-          stroke="var(--color-primary)"
-          strokeWidth={2.25}
+          stroke="var(--focus-ring)"
+          strokeWidth={2.5}
           width={labelWidth + 6}
           x={-labelWidth / 2 - 3}
           y={-13}
@@ -246,7 +274,13 @@ const GraphEdge = memo(function GraphEdge({
           fill="var(--color-background)"
           height={20}
           rx={6}
-          stroke={emphasized ? "var(--color-primary)" : "var(--color-border)"}
+          stroke={
+            emphasized
+              ? "var(--color-primary)"
+              : isDimmed
+                ? "var(--color-border-muted)"
+                : "var(--color-border)"
+          }
           strokeWidth={1}
           width={labelWidth}
           x={-labelWidth / 2}
@@ -254,7 +288,11 @@ const GraphEdge = memo(function GraphEdge({
         />
         <text
           dominantBaseline="central"
-          fill={emphasized ? "var(--color-foreground-intense)" : "var(--color-foreground-muted)"}
+          fill={
+            emphasized || isItemFocused
+              ? "var(--color-foreground-intense)"
+              : "var(--color-foreground-muted)"
+          }
           fontSize={10.5}
           textAnchor="middle"
         >
@@ -277,8 +315,9 @@ interface GraphNodeProps {
   dimmed: boolean;
   tabIndex: 0 | -1;
   itemRef: (node: SVGGElement | null) => void;
+  onNodeBlur: (itemId: string) => void;
   onNodeClick: (id: string) => void;
-  onNodeFocus: (itemId: string) => void;
+  onNodeFocus: (itemId: string, element: SVGGElement) => void;
   onNodeKeyDown: (
     id: string,
     itemId: string,
@@ -302,6 +341,7 @@ const GraphNode = memo(function GraphNode({
   dimmed,
   tabIndex,
   itemRef,
+  onNodeBlur,
   onNodeClick,
   onNodeFocus,
   onNodeKeyDown,
@@ -319,17 +359,17 @@ const GraphNode = memo(function GraphNode({
       aria-describedby={descId}
       aria-label={buildAccessibleLabel([nodeName, entity.type])}
       aria-pressed={isSelected}
-      className="sf-graph-item cursor-pointer transition-opacity"
+      className="sf-graph-item cursor-pointer"
+      onBlur={() => onNodeBlur(nodeItemId)}
       onClick={(event) => {
         event.stopPropagation();
         onNodeClick(entity.id);
       }}
-      onFocus={() => onNodeFocus(nodeItemId)}
+      onFocus={(event) => onNodeFocus(nodeItemId, event.currentTarget)}
       onKeyDown={(event) => onNodeKeyDown(entity.id, nodeItemId, isSelected, event)}
       onPointerDown={(event) => onNodePointerDown(entity.id, event)}
       onPointerEnter={() => onNodePointerEnter(entity.id)}
       onPointerLeave={() => onNodePointerLeave(entity.id)}
-      opacity={dimmed ? 0.2 : 1}
       ref={itemRef}
       role="button"
       tabIndex={tabIndex}
@@ -339,16 +379,16 @@ const GraphNode = memo(function GraphNode({
       <circle
         className="sf-graph-focus-outer"
         fill="none"
-        r={radius + 4.5}
+        r={radius + 5}
         stroke="var(--color-background)"
-        strokeWidth={4.5}
+        strokeWidth={5.5}
       />
       <circle
         className="sf-graph-focus-inner"
         fill="none"
-        r={radius + 4.5}
-        stroke="var(--color-primary)"
-        strokeWidth={2}
+        r={radius + 5}
+        stroke="var(--focus-ring)"
+        strokeWidth={2.5}
       />
 
       {isLive ? (
@@ -375,13 +415,18 @@ const GraphNode = memo(function GraphNode({
         fill="var(--color-background)"
         r={radius}
         stroke={isSelected ? "var(--color-primary)" : style.cssColor}
+        strokeOpacity={dimmed ? 0.4 : 1}
         strokeWidth={isSelected ? 2.5 : 2}
       />
-      <circle fill={style.cssColor} r={5} />
+      <circle fill={style.cssColor} fillOpacity={dimmed ? 0.5 : 1} r={5} />
 
       <text
         dominantBaseline="hanging"
-        fill="var(--color-foreground-intense)"
+        fill={
+          dimmed
+            ? "var(--color-foreground-muted)"
+            : "var(--color-foreground-intense)"
+        }
         fontSize={12}
         fontWeight={600}
         textAnchor="middle"
@@ -419,6 +464,7 @@ interface StoryGraphCanvasProps {
   positionStore: NodePositionStore;
   svgRef: RefObject<SVGSVGElement | null>;
   canvasActionsRef: RefObject<CanvasActionsHandle | null>;
+  emptyAddEntityButtonRef: RefObject<HTMLButtonElement | null>;
   onAddEntity: () => void;
   onNodeClick: (id: string) => void;
   onEdgeClick: (relId: string) => void;
@@ -440,6 +486,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   positionStore,
   svgRef,
   canvasActionsRef,
+  emptyAddEntityButtonRef,
   onAddEntity,
   onNodeClick,
   onEdgeClick,
@@ -447,10 +494,12 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   const graphHelpId = useId();
   const nodeDescPrefix = useId();
   const [hoveredEntityId, setHoveredEntityId] = useState<string | null>(null);
+  const [focusedGraphItemId, setFocusedGraphItemId] = useState<string | null>(null);
   const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [svgScale, setSvgScale] = useState(1);
 
+  const canvasToolbarRef = useRef<HTMLDivElement>(null);
   const panRef = useRef(pan);
   panRef.current = pan;
   const zoomRef = useRef(zoom);
@@ -498,15 +547,6 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     setZoom(1);
   }, [membershipKey, filteredEntities, visibleRelations, positionStore]);
 
-  useEffect(() => {
-    canvasActionsRef.current = { resetView };
-    return () => {
-      if (canvasActionsRef.current?.resetView === resetView) {
-        canvasActionsRef.current = null;
-      }
-    };
-  }, [canvasActionsRef, resetView]);
-
   const focusId = hoveredEntityId ?? selectedEntityId;
   const connectedIds = useMemo(() => {
     if (!focusId) return null;
@@ -522,6 +562,8 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     () => buildGraphItemIds(filteredEntities, edgeCurves, positionedIds),
     [filteredEntities, edgeCurves, positionedIds],
   );
+  const graphItemIdsRef = useRef(graphItemIds);
+  graphItemIdsRef.current = graphItemIds;
 
   const preferredGraphItemId = selectedEntityId
     ? `node:${selectedEntityId}`
@@ -534,6 +576,83 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     preferredId: preferredGraphItemId,
     orientation: "both",
   });
+
+  useEffect(() => {
+    const handle: CanvasActionsHandle = {
+      resetView,
+      focusItem: graphRoving.focusItem,
+      getItemIds: () => graphItemIdsRef.current,
+    };
+    canvasActionsRef.current = handle;
+    return () => {
+      if (canvasActionsRef.current === handle) {
+        canvasActionsRef.current = null;
+      }
+    };
+  }, [canvasActionsRef, graphRoving.focusItem, resetView]);
+
+  const ensureFocusedItemVisible = useCallback(
+    (element: SVGGElement | null) => {
+      const svg = svgRef.current;
+      if (!element || !svg) return;
+      const svgRect = svg.getBoundingClientRect();
+      if (svgRect.width <= 0 || svgRect.height <= 0) return;
+
+      const itemRect = element.getBoundingClientRect();
+      const toolbarRect = canvasToolbarRef.current?.getBoundingClientRect() ?? null;
+      const margin = 12;
+
+      let shiftClientX = 0;
+      let shiftClientY = 0;
+
+      if (
+        toolbarRect &&
+        itemRect.right > toolbarRect.left - margin &&
+        itemRect.left < toolbarRect.right + margin &&
+        itemRect.bottom > toolbarRect.top - margin &&
+        itemRect.top < toolbarRect.bottom + margin
+      ) {
+        shiftClientY = toolbarRect.top - margin - itemRect.bottom;
+      }
+
+      const projectedLeft = itemRect.left + shiftClientX;
+      const projectedRight = itemRect.right + shiftClientX;
+      const projectedTop = itemRect.top + shiftClientY;
+      const projectedBottom = itemRect.bottom + shiftClientY;
+
+      if (projectedLeft < svgRect.left + margin) {
+        shiftClientX += svgRect.left + margin - projectedLeft;
+      } else if (projectedRight > svgRect.right - margin) {
+        shiftClientX -= projectedRight - (svgRect.right - margin);
+      }
+
+      if (projectedTop < svgRect.top + margin) {
+        shiftClientY += svgRect.top + margin - projectedTop;
+      } else if (projectedBottom > svgRect.bottom - margin) {
+        shiftClientY -= projectedBottom - (svgRect.bottom - margin);
+      }
+
+      if (Math.abs(shiftClientX) < 1 && Math.abs(shiftClientY) < 1) return;
+
+      const dx = (shiftClientX / svgRect.width) * CANVAS_W;
+      const dy = (shiftClientY / svgRect.height) * CANVAS_H;
+      setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+    },
+    [svgRef],
+  );
+
+  const handleItemFocus = useCallback(
+    (itemId: string, element: SVGGElement) => {
+      graphRoving.setActiveId(itemId);
+      setFocusedGraphItemId(itemId);
+      ensureFocusedItemVisible(element);
+    },
+    [ensureFocusedItemVisible, graphRoving.setActiveId],
+  );
+
+  const handleItemBlur = useCallback((itemId: string) => {
+    setFocusedGraphItemId((cur) => (cur === itemId ? null : cur));
+  }, []);
 
   const handleKeyDownRef = useRef(graphRoving.handleKeyDown);
   handleKeyDownRef.current = graphRoving.handleKeyDown;
@@ -683,7 +802,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
           <p className="text-sm text-foreground-muted">
             {totalEntityCount === 0 ? "还没有实体节点" : "没有匹配的实体"}
           </p>
-          <Button onClick={onAddEntity} size="sm" type="button" variant="outline">
+          <Button onClick={onAddEntity} ref={emptyAddEntityButtonRef} size="sm" type="button" variant="outline">
             <Plus data-icon="start" />
             新建实体
           </Button>
@@ -751,6 +870,20 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                 />
               </marker>
               <marker
+                id="sf-arrow-muted"
+                markerHeight="7"
+                markerWidth="7"
+                orient="auto"
+                refX="14"
+                refY="3.5"
+              >
+                <path
+                  d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
+                  fill="var(--color-border-strong)"
+                  fillOpacity={0.7}
+                />
+              </marker>
+              <marker
                 id="sf-arrow-active"
                 markerHeight="7"
                 markerWidth="7"
@@ -779,6 +912,8 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                   (running && target?.kind === "relation" && target.id === rel.id);
                 const emphasized = isSelected || isLive || (Boolean(focusId) && isConnected);
                 const edgeItemId = `edge:${rel.id}`;
+                const isItemFocused = focusedGraphItemId === edgeItemId;
+                const isDimmed = !isConnected && !isSelected && !isLive && !isItemFocused;
                 const fromLabel = getIndexedEntityLabel(entityIndex, rel.from);
                 const toLabel = getIndexedEntityLabel(entityIndex, rel.to);
 
@@ -787,15 +922,17 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                     emphasized={emphasized}
                     fromLabel={fromLabel}
                     fromPos={a}
-                    isConnected={isConnected}
+                    isDimmed={isDimmed}
+                    isItemFocused={isItemFocused}
                     isLive={isLive}
                     isSelected={isSelected}
                     itemRef={graphRoving.registerItem(edgeItemId)}
                     key={rel.id}
                     minHitSize={minHitSize}
                     offset={offset}
+                    onEdgeBlur={handleItemBlur}
                     onEdgeClick={onEdgeClick}
-                    onEdgeFocus={graphRoving.setActiveId}
+                    onEdgeFocus={handleItemFocus}
                     onEdgeKeyDown={handleEdgeKeyDown}
                     rel={rel}
                     tabIndex={graphRoving.getTabIndex(edgeItemId)}
@@ -815,8 +952,10 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                 const isLive =
                   (touched?.kind === "entity" && touched.id === entity.id) ||
                   (running && target?.kind === "entity" && target.id === entity.id);
-                const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
                 const nodeItemId = `node:${entity.id}`;
+                const isItemFocused = focusedGraphItemId === nodeItemId;
+                const dimmed =
+                  connectedIds !== null && !connectedIds.has(entity.id) && !isItemFocused;
                 const nodeDescId = `${nodeDescPrefix}-${index}`;
 
                 return (
@@ -830,8 +969,9 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                     itemRef={graphRoving.registerItem(nodeItemId)}
                     key={entity.id}
                     minNodeHitRadius={minNodeHitRadius}
+                    onNodeBlur={handleItemBlur}
                     onNodeClick={onNodeClick}
-                    onNodeFocus={graphRoving.setActiveId}
+                    onNodeFocus={handleItemFocus}
                     onNodeKeyDown={handleNodeKeyDown}
                     onNodePointerDown={handleNodePointerDown}
                     onNodePointerEnter={handleNodePointerEnter}
@@ -849,6 +989,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
           <Toolbar
             aria-label="画布控制"
             className="absolute right-3 bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md sm:right-auto"
+            ref={canvasToolbarRef}
           >
             <ToolbarGroup aria-label="平移画布" className="gap-0.5">
               <ToolbarButton
@@ -939,6 +1080,7 @@ interface StoryGraphListViewProps {
   entityIndex: EntityPreviewIndex;
   selectedEntityId: string | null;
   selectedRelationId: string | null;
+  listActionsRef: RefObject<ListActionsHandle | null>;
   onSelectEntity: (id: string | null) => void;
   onSelectRelation: (id: string | null) => void;
 }
@@ -949,9 +1091,45 @@ const StoryGraphListView = memo(function StoryGraphListView({
   entityIndex,
   selectedEntityId,
   selectedRelationId,
+  listActionsRef,
   onSelectEntity,
   onSelectRelation,
 }: StoryGraphListViewProps) {
+  const listItemIds = useMemo(
+    () => [
+      ...matches.map((entity) => `node:${entity.id}`),
+      ...visibleRelations.map((rel) => `edge:${rel.id}`),
+    ],
+    [matches, visibleRelations],
+  );
+  const listItemIdsRef = useRef(listItemIds);
+  listItemIdsRef.current = listItemIds;
+
+  const preferredListItemId = selectedEntityId
+    ? `node:${selectedEntityId}`
+    : selectedRelationId
+      ? `edge:${selectedRelationId}`
+      : null;
+
+  const listRoving = useRovingFocus<HTMLButtonElement>({
+    items: listItemIds,
+    preferredId: preferredListItemId,
+    orientation: "vertical",
+  });
+
+  useEffect(() => {
+    const handle: ListActionsHandle = {
+      focusItem: listRoving.focusItem,
+      getItemIds: () => listItemIdsRef.current,
+    };
+    listActionsRef.current = handle;
+    return () => {
+      if (listActionsRef.current === handle) {
+        listActionsRef.current = null;
+      }
+    };
+  }, [listActionsRef, listRoving.focusItem]);
+
   return (
     <div className="grid min-h-0 grid-cols-1 gap-3 max-md:grid-rows-2 md:grid-cols-2">
       <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
@@ -964,6 +1142,7 @@ const StoryGraphListView = memo(function StoryGraphListView({
             const style = getIndexedEntityTypeStyle(entity.type, entityIndex);
             const active = selectedEntityId === entity.id;
             const propCount = Object.keys(entity.properties ?? {}).length;
+            const rowId = `node:${entity.id}`;
             return (
               <SelectableRowButton
                 key={entity.id}
@@ -971,7 +1150,11 @@ const StoryGraphListView = memo(function StoryGraphListView({
                   onSelectRelation(null);
                   onSelectEntity(entity.id);
                 }}
+                onFocus={() => listRoving.setActiveId(rowId)}
+                onKeyDown={(event) => listRoving.handleKeyDown(rowId, event)}
+                ref={listRoving.registerItem(rowId)}
                 selected={active}
+                tabIndex={listRoving.getTabIndex(rowId)}
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
@@ -1001,6 +1184,7 @@ const StoryGraphListView = memo(function StoryGraphListView({
           ) : (
             visibleRelations.map((rel) => {
               const active = selectedRelationId === rel.id;
+              const rowId = `edge:${rel.id}`;
               return (
                 <SelectableRowButton
                   className="text-xs"
@@ -1009,7 +1193,11 @@ const StoryGraphListView = memo(function StoryGraphListView({
                     onSelectEntity(null);
                     onSelectRelation(rel.id);
                   }}
+                  onFocus={() => listRoving.setActiveId(rowId)}
+                  onKeyDown={(event) => listRoving.handleKeyDown(rowId, event)}
+                  ref={listRoving.registerItem(rowId)}
                   selected={active}
+                  tabIndex={listRoving.getTabIndex(rowId)}
                 >
                   <span className="truncate font-medium text-foreground">
                     {getIndexedEntityLabel(entityIndex, rel.from)}
@@ -1125,6 +1313,7 @@ interface StoryGraphInspectorProps {
   positionStore: NodePositionStore;
   onSelectEntity: (id: string | null) => void;
   onSelectRelation: (id: string | null) => void;
+  onClose: () => void;
   onJumpToScene: (sceneId: string) => void;
   onStartConnect: (entityId: string) => void;
   onAddRelationFrom: (entityId: string) => void;
@@ -1147,6 +1336,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
   positionStore,
   onSelectEntity,
   onSelectRelation,
+  onClose,
   onJumpToScene,
   onStartConnect,
   onAddRelationFrom,
@@ -1176,7 +1366,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
       data-working={
         (running && target?.id === (selectedEntity?.id ?? selectedRelation?.id)) || undefined
       }
-      className="sf-inspector sf-animate-in absolute inset-y-3 right-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl"
+      className="sf-inspector sf-animate-in flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-background lg:w-80"
     >
       {selectedEntity ? (
         <ScrollArea className="min-h-0 flex-1">
@@ -1198,7 +1388,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
               </div>
               <Button
                 aria-label="关闭检查器"
-                onClick={() => onSelectEntity(null)}
+                onClick={onClose}
                 size="icon-sm"
                 type="button"
                 variant="ghost"
@@ -1372,7 +1562,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
               </div>
               <Button
                 aria-label="关闭检查器"
-                onClick={() => onSelectRelation(null)}
+                onClick={onClose}
                 size="icon-sm"
                 type="button"
                 variant="ghost"
@@ -1509,6 +1699,10 @@ export function StoryGraph({
 
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasActionsRef = useRef<CanvasActionsHandle | null>(null);
+  const listActionsRef = useRef<ListActionsHandle | null>(null);
+  const addEntityButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyAddEntityButtonRef = useRef<HTMLButtonElement>(null);
+  const suppressDialogFinalFocusRef = useRef(false);
   const positionStoreRef = useRef<NodePositionStore | null>(null);
   if (!positionStoreRef.current) {
     positionStoreRef.current = createNodePositionStore(
@@ -1637,6 +1831,8 @@ export function StoryGraph({
     entityIndex,
     typeFilters,
     entityTypes,
+    viewMode,
+    visibleRelations,
     selectedEntityId,
     selectedRelationId,
     connectFromId,
@@ -1649,6 +1845,8 @@ export function StoryGraph({
     entityIndex,
     typeFilters,
     entityTypes,
+    viewMode,
+    visibleRelations,
     selectedEntityId,
     selectedRelationId,
     connectFromId,
@@ -1656,6 +1854,27 @@ export function StoryGraph({
     onSelectEntity,
     onSelectRelation,
   };
+
+  const { queueRestore } = useFocusRestoration({
+    resolveId: (id) =>
+      latestRef.current.viewMode === "graph"
+        ? (canvasActionsRef.current?.focusItem(id) ?? false)
+        : (listActionsRef.current?.focusItem(id) ?? false),
+  });
+
+  const closeInspector = useCallback(() => {
+    const {
+      selectedEntityId: selId,
+      selectedRelationId: selRelId,
+      onSelectEntity: selEnt,
+      onSelectRelation: selRel,
+    } = latestRef.current;
+    const restoreId = selId ? `node:${selId}` : selRelId ? `edge:${selRelId}` : null;
+    if (!restoreId) return;
+    queueRestore([restoreId, addEntityButtonRef]);
+    selEnt(null);
+    selRel(null);
+  }, [queueRestore]);
 
   const resetLayout = useCallback(() => {
     canvasActionsRef.current?.resetView();
@@ -1709,6 +1928,28 @@ export function StoryGraph({
   const confirmDelete = useCallback(() => {
     setPendingDelete((current) => {
       if (!current) return null;
+      const { viewMode: activeMode, visibleRelations: activeRelations } = latestRef.current;
+      const activeItems =
+        activeMode === "graph"
+          ? (canvasActionsRef.current?.getItemIds() ?? [])
+          : (listActionsRef.current?.getItemIds() ?? []);
+      const removedIds =
+        current.kind === "entity"
+          ? [
+              `node:${current.id}`,
+              ...activeRelations
+                .filter((rel) => rel.from === current.id || rel.to === current.id)
+                .map((rel) => `edge:${rel.id}`),
+            ]
+          : [`edge:${current.id}`];
+
+      const survivingCandidates = getSurvivingFocusCandidates(activeItems, removedIds);
+      suppressDialogFinalFocusRef.current = true;
+      queueRestore(
+        [...survivingCandidates, emptyAddEntityButtonRef, addEntityButtonRef],
+        { deferFrames: 2 },
+      );
+
       if (current.kind === "entity") {
         removeEntity(current.id);
       } else {
@@ -1716,7 +1957,7 @@ export function StoryGraph({
       }
       return null;
     });
-  }, [removeEntity, removeRelation]);
+  }, [queueRestore, removeEntity, removeRelation]);
 
   const addEntity = useCallback(() => {
     const {
@@ -1826,7 +2067,7 @@ export function StoryGraph({
     [addRelation],
   );
 
-  // Scoped Delete/Backspace inside SVG opens confirmation dialog; Escape cancels connect or clears selection
+  // Scoped Delete/Backspace inside SVG opens confirmation dialog; Escape cancels connect or closes inspector
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (pendingDelete) return;
@@ -1839,8 +2080,9 @@ export function StoryGraph({
           setConnectFromId(null);
           return;
         }
-        onSelectEntity(null);
-        onSelectRelation(null);
+        if (selectedEntityId || selectedRelationId) {
+          closeInspector();
+        }
         return;
       }
       if (event.key !== "Delete" && event.key !== "Backspace") return;
@@ -1867,8 +2109,7 @@ export function StoryGraph({
     connectFromId,
     selectedEntityId,
     selectedRelationId,
-    onSelectEntity,
-    onSelectRelation,
+    closeInspector,
     requestDeleteEntity,
     requestDeleteRelation,
   ]);
@@ -1953,7 +2194,7 @@ export function StoryGraph({
               value={query}
             />
           </div>
-          <Button onClick={addEntity} size="sm" type="button" variant="outline">
+          <Button onClick={addEntity} ref={addEntityButtonRef} size="sm" type="button" variant="outline">
             <Plus data-icon="start" />
             实体
           </Button>
@@ -1994,14 +2235,21 @@ export function StoryGraph({
         ) : null}
       </StatusRegion>
 
-      {/* Main split: Graph/List + Inspector */}
-      <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-3">
+      {/* Main split: Graph/List + Docked Inspector */}
+      <div
+        className={`relative grid min-h-0 flex-1 grid-cols-1 gap-3 ${
+          hasSelection
+            ? "max-lg:grid-rows-[minmax(16rem,1fr)_minmax(12rem,42%)] lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-1"
+            : ""
+        }`}
+      >
         {viewMode === "graph" ? (
           <StoryGraphCanvas
             canvasActionsRef={canvasActionsRef}
             connectFromId={connectFromId}
             degreeMap={degreeMap}
             edgeCurves={edgeCurves}
+            emptyAddEntityButtonRef={emptyAddEntityButtonRef}
             entityIndex={entityIndex}
             filteredEntities={filteredEntities}
             onAddEntity={addEntity}
@@ -2020,6 +2268,7 @@ export function StoryGraph({
         ) : (
           <StoryGraphListView
             entityIndex={entityIndex}
+            listActionsRef={listActionsRef}
             matches={matches}
             onSelectEntity={onSelectEntity}
             onSelectRelation={onSelectRelation}
@@ -2029,12 +2278,13 @@ export function StoryGraph({
           />
         )}
 
-        {/* Floating On-Demand Inspector Sheet (Only visible when a node or edge is selected) */}
+        {/* Docked On-Demand Inspector Panel (Only visible when a node or edge is selected) */}
         {hasSelection ? (
           <StoryGraphInspector
             entityIndex={entityIndex}
             entityTypes={entityTypes}
             onAddRelationFrom={handleAddRelationFrom}
+            onClose={closeInspector}
             onJumpToScene={onJumpToScene}
             onRequestDeleteEntity={requestDeleteEntity}
             onRequestDeleteRelation={requestDeleteRelation}
@@ -2061,7 +2311,15 @@ export function StoryGraph({
         }}
         open={Boolean(pendingDelete)}
       >
-        <AlertDialogContent>
+        <AlertDialogContent
+          finalFocus={() => {
+            if (suppressDialogFinalFocusRef.current) {
+              suppressDialogFinalFocusRef.current = false;
+              return false;
+            }
+            return true;
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               {pendingDelete?.kind === "entity" ? "确认删除实体？" : "确认删除关系？"}

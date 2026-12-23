@@ -292,7 +292,7 @@ export function ToggleButton({
   );
 }
 export interface SelectableRowButtonProps
-  extends Omit<ComponentPropsWithoutRef<"button">, "type" | "aria-current" | "aria-pressed"> {
+  extends Omit<ComponentPropsWithRef<"button">, "type" | "aria-current" | "aria-pressed"> {
   selected: boolean;
   selectionMode?: "current" | "pressed";
 }

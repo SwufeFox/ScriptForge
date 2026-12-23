@@ -145,8 +145,10 @@ export function computeInitialLayout(
 
     for (const id of ids) {
       const p = positions[id];
-      p.x = Math.max(95, Math.min(CANVAS_W - 95, p.x + forces[id].x + (cx - p.x) * 0.01));
-      p.y = Math.max(70, Math.min(CANVAS_H - 70, p.y + forces[id].y + (cy - p.y) * 0.01));
+      const nextX = Math.max(95, Math.min(CANVAS_W - 95, p.x + forces[id].x + (cx - p.x) * 0.01));
+      const maxY = nextX < 380 ? CANVAS_H - 110 : CANVAS_H - 84;
+      p.x = nextX;
+      p.y = Math.max(70, Math.min(maxY, p.y + forces[id].y + (cy - p.y) * 0.01));
     }
   }
 
