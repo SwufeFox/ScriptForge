@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { DELETE as deleteSession, GET as getSession, POST as postSession } from "../app/api/auth/session/route";
 import { POST as postGenerate } from "../app/api/generate/route";
 import { createSignedToken, verifySignedToken } from "../src/server/auth";
-import { resetRateLimitStateForTests } from "../src/server/request-guard";
+import {
+  checkSlidingWindowLimit,
+  getClientIdentifier,
+  getTrackedWindowCountForTests,
+  guardGenerateRequest,
+  MAX_TRACKED_CLIENTS,
+  resetRateLimitStateForTests,
+} from "../src/server/request-guard";
 
 const TEST_SECRET = "test-super-secret-passphrase-123456";
 const TEST_BASE_URL = "https://mock-llm.internal/v1";
@@ -74,6 +81,8 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
       "SCRIPTFORGE_RATE_LIMIT_MAX",
       "SCRIPTFORGE_RATE_LIMIT_WINDOW_MS",
       "SCRIPTFORGE_MAX_CONCURRENT_STREAMS",
+      "SCRIPTFORGE_TRUSTED_PROXY",
+      "SCRIPTFORGE_TRUSTED_PROXY_HOPS",
       "OPENAI_BASE_URL",
       "OPENAI_MODEL",
       "OPENAI_API_KEY",
@@ -86,6 +95,8 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "20";
     process.env.SCRIPTFORGE_RATE_LIMIT_WINDOW_MS = "60000";
     process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "2";
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY;
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS;
     process.env.OPENAI_BASE_URL = TEST_BASE_URL;
     process.env.OPENAI_MODEL = "mock-model";
     process.env.OPENAI_API_KEY = "sk-test-never-leak";
@@ -368,6 +379,276 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     );
     assert.equal(logoutRes.status, 200);
     assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
+  });
+
+  it("fails closed in default (none) proxy mode and blocks rotating proxy headers on /api/auth/session", async () => {
+    const spoofedReq = new Request("https://studio.example.com/api/auth/session", {
+      method: "POST",
+      headers: {
+        "CF-Connecting-IP": "198.51.100.1",
+        "X-Forwarded-For": "203.0.113.1, 10.0.0.1",
+        "X-Real-IP": "192.0.2.1",
+      },
+    });
+    assert.equal(getClientIdentifier(spoofedReq), "local");
+
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "invalid-mode";
+    assert.equal(getClientIdentifier(spoofedReq), "local");
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY;
+
+    for (let i = 1; i <= 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": `198.51.100.${10 + i}`,
+            "X-Forwarded-For": `203.0.113.${10 + i}, 10.0.0.1`,
+            "X-Real-IP": `192.0.2.${10 + i}`,
+          },
+          body: JSON.stringify({ token: "wrong-secret" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const blocked = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.99",
+        },
+        body: JSON.stringify({ token: "wrong-secret" }),
+      }),
+    );
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+  });
+
+  it("trusts only CF-Connecting-IP in cloudflare proxy mode and normalizes plus bounds values", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+
+    const cfReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "  2001:DB8::1  ",
+        "X-Forwarded-For": "203.0.113.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(cfReq), "2001:db8::1");
+
+    // Ignores XFF and X-Real-IP when CF-Connecting-IP is absent
+    const noCfReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "203.0.113.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(noCfReq), "local");
+
+    // Bounds overly long header values
+    const longReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "a".repeat(200),
+      },
+    });
+    assert.equal(getClientIdentifier(longReq).length, 64);
+
+    // Distinct CF-Connecting-IP clients get isolated login rate-limit buckets
+    for (let i = 0; i < 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": "198.51.100.1",
+          },
+          body: JSON.stringify({ token: "wrong" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const blockedFirstClient = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.1",
+        },
+        body: JSON.stringify({ token: "wrong" }),
+      }),
+    );
+    assert.equal(blockedFirstClient.status, 429);
+
+    const secondClient = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.2",
+        },
+        body: JSON.stringify({ token: "wrong" }),
+      }),
+    );
+    assert.equal(secondClient.status, 401);
+  });
+
+  it("extracts rightmost untrusted hop in xff mode according to SCRIPTFORGE_TRUSTED_PROXY_HOPS", () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "xff";
+
+    // Default hop count = 1 reads rightmost entry and ignores spoofed leftmost entries
+    const hop1Req = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "198.51.100.99",
+        "X-Real-IP": "192.0.2.99",
+        "X-Forwarded-For": "203.0.113.10, 198.51.100.5",
+      },
+    });
+    assert.equal(getClientIdentifier(hop1Req), "198.51.100.5");
+
+    // Hop count = 2 reads second entry from the right
+    process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS = "2";
+    const hop2Req = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "1.2.3.4, 198.51.100.5, 10.0.0.1",
+      },
+    });
+    assert.equal(getClientIdentifier(hop2Req), "198.51.100.5");
+
+    // Fewer hops than configured falls back to "local"
+    const shortXffReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "10.0.0.1",
+      },
+    });
+    assert.equal(getClientIdentifier(shortXffReq), "local");
+
+    // Ignores CF-Connecting-IP and X-Real-IP when XFF is missing
+    const noXffReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "198.51.100.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(noXffReq), "local");
+  });
+
+  it("keys /api/generate rate limit and concurrency by verified session, ignoring rotating proxy headers", async () => {
+    process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "2";
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "xff";
+    process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS = "1";
+
+    const sessionToken1 = await createSignedToken(TEST_SECRET);
+    const sessionToken2 = await createSignedToken(TEST_SECRET);
+
+    const payload1 = await verifySignedToken(sessionToken1, TEST_SECRET);
+    const payload2 = await verifySignedToken(sessionToken2, TEST_SECRET);
+    assert.ok(payload1?.jti && payload2?.jti && payload1.jti !== payload2.jti);
+
+    // Guard clientKey must not leak raw token or secret
+    const guardCheck = await guardGenerateRequest(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "X-Forwarded-For": "203.0.113.11, 10.0.0.1",
+        },
+      }),
+    );
+    assert.equal(guardCheck.ok, true);
+    if (guardCheck.ok) {
+      assert.ok(!guardCheck.clientKey.includes(sessionToken1));
+      assert.ok(!guardCheck.clientKey.includes(TEST_SECRET));
+      guardCheck.release();
+    }
+
+    // Second request with rotated proxy headers still hits the same session bucket
+    const res2 = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "CF-Connecting-IP": "198.51.100.55",
+          "X-Forwarded-For": "203.0.113.12, 10.0.0.2",
+          "X-Real-IP": "192.0.2.55",
+        },
+      }),
+    );
+    assert.equal(res2.status, 200);
+
+    // Third request on same session is rate limited despite rotated proxy headers
+    const res3 = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "CF-Connecting-IP": "198.51.100.77",
+          "X-Forwarded-For": "203.0.113.13, 10.0.0.3",
+          "X-Real-IP": "192.0.2.77",
+        },
+      }),
+    );
+    assert.equal(res3.status, 429);
+
+    // A separate verified session has its own independent rate-limit bucket
+    const otherSessionRes = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken2}`,
+          "X-Forwarded-For": "203.0.113.13, 10.0.0.3",
+        },
+      }),
+    );
+    assert.equal(otherSessionRes.status, 200);
+  });
+
+  it("evicts oldest entries in pruneWindows when active keys exceed MAX_TRACKED_CLIENTS", () => {
+    const now = 1_700_000_000_000;
+    const totalKeys = MAX_TRACKED_CLIENTS + 50;
+
+    for (let i = 0; i < totalKeys; i++) {
+      const result = checkSlidingWindowLimit(`client:${i}`, 5, 60_000, now);
+      assert.equal(result.allowed, true);
+    }
+
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+
+    // Oldest key was evicted, so its remaining quota resets to max - 1
+    const evictedKeyResult = checkSlidingWindowLimit("client:0", 5, 60_000, now);
+    assert.equal(evictedKeyResult.allowed, true);
+    if (evictedKeyResult.allowed) {
+      assert.equal(evictedKeyResult.remaining, 4);
+    }
+
+    // Most recent key is still tracked, so its remaining quota reflects the earlier request
+    const recentKeyResult = checkSlidingWindowLimit(`client:${totalKeys - 1}`, 5, 60_000, now);
+    assert.equal(recentKeyResult.allowed, true);
+    if (recentKeyResult.allowed) {
+      assert.equal(recentKeyResult.remaining, 3);
+    }
+
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
   });
 
   it("rejects oversized POST /api/auth/session bodies via Content-Length and streamed chunks with HTTP 413", async () => {

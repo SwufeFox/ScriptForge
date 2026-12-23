@@ -6,7 +6,11 @@ const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_CONCURRENT_STREAMS = 2;
 const DEFAULT_AUTH_RATE_LIMIT_MAX = 15;
 const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
-const MAX_TRACKED_CLIENTS = 2_000;
+const DEFAULT_TRUSTED_PROXY_HOPS = 1;
+const MAX_CLIENT_ID_LENGTH = 64;
+export const MAX_TRACKED_CLIENTS = 2_000;
+
+export type TrustedProxyMode = "none" | "cloudflare" | "xff";
 
 interface RateLimitState {
   windows: Map<string, number[]>;
@@ -30,6 +34,10 @@ export function resetRateLimitStateForTests(): void {
   const state = getRateLimitState();
   state.windows.clear();
   state.activeStreams.clear();
+}
+
+export function getTrackedWindowCountForTests(): number {
+  return getRateLimitState().windows.size;
 }
 
 function readPositiveInt(value: string | undefined, fallback: number): number {
@@ -129,12 +137,51 @@ export function checkJsonContentType(request: Request): NextResponse | null {
   return null;
 }
 
+export function getTrustedProxyMode(): TrustedProxyMode {
+  const raw = process.env.SCRIPTFORGE_TRUSTED_PROXY?.trim().toLowerCase();
+  if (raw === "cloudflare" || raw === "xff" || raw === "none") {
+    return raw;
+  }
+  return "none";
+}
+
+export function getTrustedProxyHops(): number {
+  return readPositiveInt(process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS, DEFAULT_TRUSTED_PROXY_HOPS);
+}
+
+function normalizeIdentifierPart(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\x00-\x1f\x7f]+/g, "")
+    .slice(0, MAX_CLIENT_ID_LENGTH);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 export function getClientIdentifier(request: Request, suffix = ""): string {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  const forwardedFor = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  const ip = cfIp || forwardedFor || realIp || "local";
-  return suffix ? `${ip}:${suffix}` : ip;
+  const mode = getTrustedProxyMode();
+  let ip: string | null = null;
+
+  if (mode === "cloudflare") {
+    ip = normalizeIdentifierPart(request.headers.get("cf-connecting-ip"));
+  } else if (mode === "xff") {
+    const rawXff = request.headers.get("x-forwarded-for");
+    if (rawXff) {
+      const entries = rawXff
+        .split(",")
+        .map((entry) => normalizeIdentifierPart(entry))
+        .filter((entry): entry is string => entry !== null);
+      const hops = getTrustedProxyHops();
+      if (entries.length >= hops) {
+        ip = entries[entries.length - hops] ?? null;
+      }
+    }
+  }
+
+  const resolvedIp = ip || "local";
+  const normalizedSuffix = normalizeIdentifierPart(suffix);
+  return normalizedSuffix ? `${resolvedIp}:${normalizedSuffix}` : resolvedIp;
 }
 
 function pruneWindows(windows: Map<string, number[]>, now: number, windowMs: number): void {
@@ -148,6 +195,11 @@ function pruneWindows(windows: Map<string, number[]>, now: number, windowMs: num
       windows.set(key, active);
     }
   }
+  while (windows.size > MAX_TRACKED_CLIENTS) {
+    const oldestKey = windows.keys().next().value;
+    if (oldestKey === undefined) break;
+    windows.delete(oldestKey);
+  }
 }
 
 export function checkSlidingWindowLimit(
@@ -157,8 +209,6 @@ export function checkSlidingWindowLimit(
   now = Date.now(),
 ): { allowed: true; remaining: number; resetAtSec: number } | { allowed: false; retryAfterSec: number; resetAtSec: number } {
   const state = getRateLimitState();
-  pruneWindows(state.windows, now, windowMs);
-
   const cutoff = now - windowMs;
   const existing = state.windows.get(bucketKey) ?? [];
   const active = existing.filter((ts) => ts > cutoff);
@@ -168,12 +218,16 @@ export function checkSlidingWindowLimit(
     const retryAfterMs = Math.max(1_000, oldest + windowMs - now);
     const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
     const resetAtSec = Math.ceil((oldest + windowMs) / 1_000);
+    state.windows.delete(bucketKey);
     state.windows.set(bucketKey, active);
+    pruneWindows(state.windows, now, windowMs);
     return { allowed: false, retryAfterSec, resetAtSec };
   }
 
   active.push(now);
+  state.windows.delete(bucketKey);
   state.windows.set(bucketKey, active);
+  pruneWindows(state.windows, now, windowMs);
   const remaining = Math.max(0, maxRequests - active.length);
   const resetAtSec = Math.ceil(((active[0] ?? now) + windowMs) / 1_000);
   return { allowed: true, remaining, resetAtSec };
@@ -261,7 +315,8 @@ export async function guardGenerateRequest(
     DEFAULT_MAX_CONCURRENT_STREAMS,
   );
 
-  const clientKey = `gen:${getClientIdentifier(request, auth.payload.sub)}`;
+  const subject = normalizeIdentifierPart(auth.payload.sub) ?? "studio";
+  const clientKey = `gen:${subject}:${auth.sessionId}`;
   const state = getRateLimitState();
 
   const currentConcurrent = state.activeStreams.get(clientKey) ?? 0;
