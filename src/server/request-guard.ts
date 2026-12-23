@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { authenticateRequest, getAuthSecret, type SessionPayload } from "./auth";
 
@@ -9,12 +10,14 @@ const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_TRUSTED_PROXY_HOPS = 1;
 const MAX_CLIENT_ID_LENGTH = 64;
 export const MAX_TRACKED_CLIENTS = 2_000;
+const PRUNE_INTERVAL_MS = 5_000;
 
 export type TrustedProxyMode = "none" | "cloudflare" | "xff";
 
 interface RateLimitState {
   windows: Map<string, number[]>;
   activeStreams: Map<string, number>;
+  lastPruneAt: number;
 }
 
 const RATE_LIMIT_GLOBAL_KEY = "__scriptforgeRateLimitState";
@@ -25,15 +28,21 @@ function getRateLimitState(): RateLimitState {
     g[RATE_LIMIT_GLOBAL_KEY] = {
       windows: new Map<string, number[]>(),
       activeStreams: new Map<string, number>(),
+      lastPruneAt: 0,
     } satisfies RateLimitState;
   }
-  return g[RATE_LIMIT_GLOBAL_KEY] as RateLimitState;
+  const state = g[RATE_LIMIT_GLOBAL_KEY] as RateLimitState;
+  if (typeof state.lastPruneAt !== "number") {
+    state.lastPruneAt = 0;
+  }
+  return state;
 }
 
 export function resetRateLimitStateForTests(): void {
   const state = getRateLimitState();
   state.windows.clear();
   state.activeStreams.clear();
+  state.lastPruneAt = 0;
 }
 
 export function getTrackedWindowCountForTests(): number {
@@ -154,9 +163,13 @@ function normalizeIdentifierPart(raw: string | null | undefined): string | null 
   const cleaned = raw
     .trim()
     .toLowerCase()
-    .replace(/[\s\x00-\x1f\x7f]+/g, "")
-    .slice(0, MAX_CLIENT_ID_LENGTH);
-  return cleaned.length > 0 ? cleaned : null;
+    .replace(/[\s\x00-\x1f\x7f]+/g, "");
+  if (cleaned.length === 0) return null;
+  if (cleaned.length <= MAX_CLIENT_ID_LENGTH) {
+    return cleaned;
+  }
+  const digest = createHash("sha256").update(cleaned).digest("hex");
+  return `sha256:${digest}`;
 }
 
 export function getClientIdentifier(request: Request, suffix = ""): string {
@@ -184,22 +197,33 @@ export function getClientIdentifier(request: Request, suffix = ""): string {
   return normalizedSuffix ? `${resolvedIp}:${normalizedSuffix}` : resolvedIp;
 }
 
-function pruneWindows(windows: Map<string, number[]>, now: number, windowMs: number): void {
-  if (windows.size <= MAX_TRACKED_CLIENTS) return;
+function pruneWindows(state: RateLimitState, now: number, windowMs: number): void {
+  if (state.windows.size < MAX_TRACKED_CLIENTS) return;
+  if (state.lastPruneAt !== 0 && now >= state.lastPruneAt && now - state.lastPruneAt < PRUNE_INTERVAL_MS) {
+    return;
+  }
+  state.lastPruneAt = now;
   const cutoff = now - windowMs;
-  for (const [key, timestamps] of windows) {
+  for (const [key, timestamps] of state.windows) {
     const active = timestamps.filter((ts) => ts > cutoff);
     if (active.length === 0) {
-      windows.delete(key);
-    } else {
-      windows.set(key, active);
+      state.windows.delete(key);
+    } else if (active.length !== timestamps.length) {
+      state.windows.set(key, active);
     }
   }
-  while (windows.size > MAX_TRACKED_CLIENTS) {
+}
+
+function setWindowEntry(windows: Map<string, number[]>, key: string, timestamps: number[]): void {
+  if (windows.has(key)) {
+    windows.delete(key);
+  }
+  while (windows.size >= MAX_TRACKED_CLIENTS) {
     const oldestKey = windows.keys().next().value;
     if (oldestKey === undefined) break;
     windows.delete(oldestKey);
   }
+  windows.set(key, timestamps);
 }
 
 export function checkSlidingWindowLimit(
@@ -209,6 +233,8 @@ export function checkSlidingWindowLimit(
   now = Date.now(),
 ): { allowed: true; remaining: number; resetAtSec: number } | { allowed: false; retryAfterSec: number; resetAtSec: number } {
   const state = getRateLimitState();
+  pruneWindows(state, now, windowMs);
+
   const cutoff = now - windowMs;
   const existing = state.windows.get(bucketKey) ?? [];
   const active = existing.filter((ts) => ts > cutoff);
@@ -218,16 +244,12 @@ export function checkSlidingWindowLimit(
     const retryAfterMs = Math.max(1_000, oldest + windowMs - now);
     const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
     const resetAtSec = Math.ceil((oldest + windowMs) / 1_000);
-    state.windows.delete(bucketKey);
-    state.windows.set(bucketKey, active);
-    pruneWindows(state.windows, now, windowMs);
+    setWindowEntry(state.windows, bucketKey, active);
     return { allowed: false, retryAfterSec, resetAtSec };
   }
 
   active.push(now);
-  state.windows.delete(bucketKey);
-  state.windows.set(bucketKey, active);
-  pruneWindows(state.windows, now, windowMs);
+  setWindowEntry(state.windows, bucketKey, active);
   const remaining = Math.max(0, maxRequests - active.length);
   const resetAtSec = Math.ceil(((active[0] ?? now) + windowMs) / 1_000);
   return { allowed: true, remaining, resetAtSec };
