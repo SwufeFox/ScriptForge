@@ -105,6 +105,7 @@ flowchart LR
    | `OPENAI_API_KEY` | 是 | — | API 密钥 |
    | `SCRIPTFORGE_AUTH_SECRET` | 是 | — | 服务端访问口令与签名密钥，用于签发 HTTP-only 会话 Cookie 与签名 Bearer Token |
    | `SCRIPTFORGE_ALLOWED_ORIGINS` | 否 | 同源 | 允许访问的站点来源列表（逗号分隔，如 `https://app.example.com`）；未设置时仅允许同源请求 |
+   | `SCRIPTFORGE_TRUST_PROXY` | 否 | `false` | 设为 `true` 时信任反向代理追加的最右侧 `X-Forwarded-Host` 与 `X-Forwarded-Proto` 请求头（用于同源推导与 TLS `Secure` Cookie 判断）；未启用时默认忽略转发头。若部署在受信任反向代理（如 Nginx、Cloudflare）之后且未显式配置 `SCRIPTFORGE_ALLOWED_ORIGINS`，请开启此项 |
    | `SCRIPTFORGE_SESSION_TTL_SEC` | 否 | `86400` | 会话凭证有效期（秒） |
    | `SCRIPTFORGE_RATE_LIMIT_MAX` | 否 | `20` | 单个会话在时间窗口内允许的最大 `/api/generate` 请求次数 |
    | `SCRIPTFORGE_RATE_LIMIT_WINDOW_MS` | 否 | `60000` | 限流滑动时间窗口长度（毫秒） |

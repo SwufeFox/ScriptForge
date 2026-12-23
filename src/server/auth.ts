@@ -217,18 +217,47 @@ export async function authenticateRequest(
   return null;
 }
 
+export function isTrustedProxyEnabled(): boolean {
+  const value = process.env.SCRIPTFORGE_TRUST_PROXY?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
+
+export function getRightmostHeaderValue(headerValue: string | null): string | null {
+  if (!headerValue) return null;
+  const parts = headerValue
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : null;
+}
+
 function isSecureCookieContext(request: Request): boolean {
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  if (forwardedProto === "https") return true;
-  if (forwardedProto === "http") return false;
+  let isLocalhost = false;
   try {
     const url = new URL(request.url);
     if (url.protocol === "https:") return true;
-    const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
-    return process.env.NODE_ENV === "production" && !isLocalhost;
+    isLocalhost =
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "::1" ||
+      url.hostname === "[::1]";
   } catch {
     return process.env.NODE_ENV === "production";
   }
+
+  if (process.env.NODE_ENV === "production" && !isLocalhost) {
+    return true;
+  }
+
+  if (isTrustedProxyEnabled()) {
+    const forwardedProto = getRightmostHeaderValue(
+      request.headers.get("x-forwarded-proto"),
+    )?.toLowerCase();
+    if (forwardedProto === "https") return true;
+    if (forwardedProto === "http") return false;
+  }
+
+  return false;
 }
 
 export function buildSessionCookieHeader(

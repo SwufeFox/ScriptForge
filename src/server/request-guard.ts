@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { authenticateRequest, getAuthSecret, type SessionPayload } from "./auth";
+import {
+  authenticateRequest,
+  getAuthSecret,
+  getRightmostHeaderValue,
+  isTrustedProxyEnabled,
+  type SessionPayload,
+} from "./auth";
 
 const DEFAULT_RATE_LIMIT_MAX = 20;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -84,13 +90,25 @@ function getAllowedOrigins(request: Request): { origins: Set<string>; explicit: 
     const reqOrigin = normalizeOrigin(reqUrl.origin);
     if (reqOrigin) origins.add(reqOrigin);
 
-    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-    const host = forwardedHost || request.headers.get("host")?.trim();
-    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-    const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : reqUrl.protocol.replace(":", "");
+    const reqProto = reqUrl.protocol.replace(":", "");
+    const host = request.headers.get("host")?.trim();
     if (host) {
-      const derived = normalizeOrigin(`${proto}://${host}`);
+      const derived = normalizeOrigin(`${reqProto}://${host}`);
       if (derived) origins.add(derived);
+    }
+
+    if (isTrustedProxyEnabled()) {
+      const forwardedHost = getRightmostHeaderValue(request.headers.get("x-forwarded-host"));
+      const forwardedProto = getRightmostHeaderValue(
+        request.headers.get("x-forwarded-proto"),
+      )?.toLowerCase();
+      const effectiveHost = forwardedHost || host;
+      const effectiveProto =
+        forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : reqProto;
+      if (effectiveHost) {
+        const forwardedOrigin = normalizeOrigin(`${effectiveProto}://${effectiveHost}`);
+        if (forwardedOrigin) origins.add(forwardedOrigin);
+      }
     }
   } catch {
     // ignore malformed request.url

@@ -86,8 +86,10 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     outboundCalls = 0;
     resetRateLimitStateForTests();
     for (const key of [
+      "NODE_ENV",
       "SCRIPTFORGE_AUTH_SECRET",
       "SCRIPTFORGE_ALLOWED_ORIGINS",
+      "SCRIPTFORGE_TRUST_PROXY",
       "SCRIPTFORGE_RATE_LIMIT_MAX",
       "SCRIPTFORGE_RATE_LIMIT_WINDOW_MS",
       "SCRIPTFORGE_MAX_CONCURRENT_STREAMS",
@@ -102,6 +104,7 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
 
     process.env.SCRIPTFORGE_AUTH_SECRET = TEST_SECRET;
     process.env.SCRIPTFORGE_ALLOWED_ORIGINS = "https://studio.example.com";
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
     process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "20";
     process.env.SCRIPTFORGE_RATE_LIMIT_WINDOW_MS = "60000";
     process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "2";
@@ -389,6 +392,178 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     );
     assert.equal(logoutRes.status, 200);
     assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
+  });
+
+  it("keeps Secure flag on https:// session cookies even when X-Forwarded-Proto includes http", async () => {
+    for (const trustProxy of [undefined, "true"]) {
+      if (trustProxy === undefined) delete process.env.SCRIPTFORGE_TRUST_PROXY;
+      else process.env.SCRIPTFORGE_TRUST_PROXY = trustProxy;
+
+      for (const forwardedProto of ["http", "http, https"]) {
+        const loginRes = await postSession(
+          new Request("https://studio.example.com/api/auth/session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Origin: "https://studio.example.com",
+              "Sec-Fetch-Site": "same-origin",
+              "X-Forwarded-Proto": forwardedProto,
+            },
+            body: JSON.stringify({ token: TEST_SECRET }),
+          }),
+        );
+        assert.equal(loginRes.status, 200);
+        const loginCookie = loginRes.headers.get("set-cookie") ?? "";
+        assert.ok(loginCookie.includes("; Secure"), `Expected Secure on POST cookie (${forwardedProto})`);
+
+        const logoutRes = await deleteSession(
+          new Request("https://studio.example.com/api/auth/session", {
+            method: "DELETE",
+            headers: {
+              Origin: "https://studio.example.com",
+              "Sec-Fetch-Site": "same-origin",
+              "X-Forwarded-Proto": forwardedProto,
+            },
+          }),
+        );
+        assert.equal(logoutRes.status, 200);
+        const logoutCookie = logoutRes.headers.get("set-cookie") ?? "";
+        assert.ok(logoutCookie.includes("; Secure"), `Expected Secure on DELETE cookie (${forwardedProto})`);
+      }
+    }
+  });
+
+  it("rejects forged Origin with X-Forwarded-Host/Proto when SCRIPTFORGE_ALLOWED_ORIGINS is unset", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
+    const token = await createSignedToken(TEST_SECRET);
+
+    const forgedHeaders = {
+      "Content-Type": "application/json",
+      Origin: "https://untrusted.example",
+      "X-Forwarded-Host": "untrusted.example",
+      "X-Forwarded-Proto": "https",
+    };
+
+    const loginRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: forgedHeaders,
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(loginRes.status, 403);
+
+    const logoutRes = await deleteSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "DELETE",
+        headers: {
+          Origin: "https://untrusted.example",
+          "X-Forwarded-Host": "untrusted.example",
+          "X-Forwarded-Proto": "https",
+        },
+      }),
+    );
+    assert.equal(logoutRes.status, 403);
+
+    const generateRes = await postGenerate(
+      createGenerateRequest({
+        url: "http://127.0.0.1:3000/api/generate",
+        headers: {
+          ...forgedHeaders,
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+    );
+    assert.equal(generateRes.status, 403);
+    assert.equal(outboundCalls, 0);
+  });
+
+  it("uses rightmost forwarded headers only when SCRIPTFORGE_TRUST_PROXY=true", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    process.env.SCRIPTFORGE_TRUST_PROXY = "true";
+
+    // Spoofed leftmost hop is rejected
+    const spoofedRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example",
+          "X-Forwarded-Host": "evil.example, proxy.example.com",
+          "X-Forwarded-Proto": "http, https",
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(spoofedRes.status, 403);
+
+    // Rightmost proxy-appended hop is trusted for origin and Secure cookie
+    const trustedRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://proxy.example.com",
+          "X-Forwarded-Host": "evil.example, proxy.example.com",
+          "X-Forwarded-Proto": "http, https",
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(trustedRes.status, 200);
+    const setCookie = trustedRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes("; Secure"));
+  });
+
+  it("keeps Secure flag on non-localhost production hosts even when X-Forwarded-Proto is http", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+
+    for (const trustProxy of [undefined, "true"]) {
+      if (trustProxy === undefined) delete process.env.SCRIPTFORGE_TRUST_PROXY;
+      else process.env.SCRIPTFORGE_TRUST_PROXY = trustProxy;
+
+      const res = await postSession(
+        new Request("http://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "X-Forwarded-Proto": "http",
+          },
+          body: JSON.stringify({ token: TEST_SECRET }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      assert.ok(setCookie.includes("; Secure"), `Expected Secure in production (trustProxy=${trustProxy})`);
+    }
+  });
+
+  it("preserves non-Secure cookies on local HTTP dev hosts when trusted proxy is disabled", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
+    (process.env as Record<string, string | undefined>).NODE_ENV = "development";
+
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"]) {
+      const res = await postSession(
+        new Request(`${origin}/api/auth/session`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: origin,
+            "Sec-Fetch-Site": "same-origin",
+            "X-Forwarded-Proto": "https",
+          },
+          body: JSON.stringify({ token: TEST_SECRET }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      assert.ok(!setCookie.includes("; Secure"), `Did not expect Secure cookie on ${origin}`);
+    }
   });
 
   it("caps rate-limit store at MAX_TRACKED_CLIENTS under high-cardinality POST /api/auth/session flood", async () => {
