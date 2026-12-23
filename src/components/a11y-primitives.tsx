@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ComponentPropsWithRef, ComponentType, ReactNode } from "react";
 import { Chip, type ChipProps } from "@appica/ui-react/chip";
 
 function hasRenderableContent(children: ReactNode): boolean {
@@ -117,6 +117,55 @@ export function SelectableRowButton({
       aria-pressed={selectionMode === "pressed" ? selected : undefined}
       className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${stateClass}${className ? ` ${className}` : ""}`}
       {...props}
+    />
+  );
+}
+
+type TrimSpaces<T extends string> = T extends ` ${infer Rest}`
+  ? TrimSpaces<Rest>
+  : T extends `${infer Rest} `
+    ? TrimSpaces<Rest>
+    : T;
+
+type NonEmptyLabel<T extends string> = TrimSpaces<T> extends "" ? never : T;
+
+export type ScrollRegionRole = "region" | "log";
+
+interface ScrollRegionBaseProps<TLabel extends string = string> {
+  label: NonEmptyLabel<TLabel>;
+  role?: ScrollRegionRole;
+}
+
+export type ScrollRegionProps<TLabel extends string = string> =
+  | (ScrollRegionBaseProps<TLabel> & { as?: "div" } & Omit<ComponentPropsWithRef<"div">, "aria-label" | "role" | "tabIndex">)
+  | (ScrollRegionBaseProps<TLabel> & { as: "blockquote" } & Omit<ComponentPropsWithRef<"blockquote">, "aria-label" | "role" | "tabIndex">);
+
+/**
+ * Keyboard-operable scrollable container that enforces `tabIndex={0}`, a valid
+ * `region` or `log` role, a required non-empty accessible name (`aria-label`),
+ * and the shared `.sf-scroll-region` `:focus-visible` indicator.
+ */
+export function ScrollRegion<TLabel extends string = string>(props: ScrollRegionProps<TLabel>) {
+  if (props.as === "blockquote") {
+    const { as: _as, label, role = "region", className, ...rest } = props;
+    return (
+      <blockquote
+        tabIndex={0}
+        role={role}
+        aria-label={label}
+        className={className ? `sf-scroll-region ${className}` : "sf-scroll-region"}
+        {...rest}
+      />
+    );
+  }
+  const { as: _as, label, role = "region", className, ...rest } = props;
+  return (
+    <div
+      tabIndex={0}
+      role={role}
+      aria-label={label}
+      className={className ? `sf-scroll-region ${className}` : "sf-scroll-region"}
+      {...rest}
     />
   );
 }
