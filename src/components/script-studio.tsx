@@ -46,6 +46,10 @@ import { DirectEdit, useDirection } from "./direct-edit";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 import { Toggle } from "@appica/ui-react/toggle";
 import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
+import {
+  getSurvivingFocusCandidates,
+  useFocusRestoration,
+} from "../lib/use-focus-restoration";
 import { useRovingFocus } from "../lib/use-roving-focus";
 
 const BEAT_ACTION_IDS = ["direct-edit", "edit", "move-up", "move-down", "remove"] as const;
@@ -209,8 +213,10 @@ export function ScriptStudio({
     [screenplay.entities],
   );
   const activeButton = useRef<HTMLButtonElement>(null);
-  const beatEditButtonRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
-  const restoreFocusBeatRef = useRef<number | null>(null);
+  const createSceneButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyCreateSceneButtonRef = useRef<HTMLButtonElement>(null);
+  const addBeatButtonRef = useRef<HTMLButtonElement>(null);
+  const focusRestore = useFocusRestoration();
   useEffect(() => {
     const orientation = window.matchMedia("(min-width: 64rem)");
     const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -219,13 +225,6 @@ export function ScriptStudio({
     setEditingBeatIndex(null);
     return () => orientation.removeEventListener("change", reveal);
   }, [currentScene?.id]);
-
-  useEffect(() => {
-    if (editingBeatIndex !== null || restoreFocusBeatRef.current === null) return;
-    const beatIndex = restoreFocusBeatRef.current;
-    restoreFocusBeatRef.current = null;
-    beatEditButtonRefs.current.get(beatIndex)?.focus();
-  }, [editingBeatIndex]);
 
   function updateScene(sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) {
     onChange({
@@ -263,10 +262,24 @@ export function ScriptStudio({
   }
 
   function removeScene(sceneId: string) {
+    const sceneIds = screenplay.scenes.map((scene) => `scene:${scene.id}`);
+    const removedIndex = screenplay.scenes.findIndex((scene) => scene.id === sceneId);
     const remaining = screenplay.scenes.filter((scene) => scene.id !== sceneId);
+    const survivingCandidates = getSurvivingFocusCandidates(sceneIds, [`scene:${sceneId}`]);
+
+    focusRestore.queueRestore([
+      ...survivingCandidates,
+      emptyCreateSceneButtonRef,
+      createSceneButtonRef,
+    ]);
+
     onChange({ ...screenplay, scenes: remaining });
     if (currentScene?.id === sceneId) {
-      onSelectScene(remaining[0]?.id ?? null);
+      const nextScene =
+        removedIndex >= 0
+          ? remaining[Math.min(removedIndex, remaining.length - 1)]
+          : remaining[0];
+      onSelectScene(nextScene?.id ?? null);
     }
   }
 
@@ -309,6 +322,15 @@ export function ScriptStudio({
 
   function removeBeat(beatIndex: number) {
     if (!currentScene) return;
+    const nextBeatIndex =
+      currentScene.beats.length > 1
+        ? Math.min(beatIndex, currentScene.beats.length - 2)
+        : -1;
+
+    focusRestore.queueRestore(
+      nextBeatIndex >= 0 ? [`beat:${nextBeatIndex}`, addBeatButtonRef] : [addBeatButtonRef],
+    );
+
     updateScene(currentScene.id, (scene) => ({
       ...scene,
       beats: scene.beats.filter((_, idx) => idx !== beatIndex),
@@ -324,7 +346,7 @@ export function ScriptStudio({
           <h2 id={sceneRailHeadingId} className="text-xs font-medium tracking-wide text-foreground-muted">
             场次 · {screenplay.scenes.length}
           </h2>
-          <Button onClick={addScene} size="sm" type="button" variant="ghost">
+          <Button onClick={addScene} ref={createSceneButtonRef} size="sm" type="button" variant="ghost">
             <Plus data-icon="start" />
             新建
           </Button>
@@ -351,7 +373,10 @@ export function ScriptStudio({
                   >
                     <button
                       aria-current={active ? "page" : undefined}
-                      ref={active ? activeButton : undefined}
+                      ref={(node) => {
+                        focusRestore.registerTarget(`scene:${scene.id}`)(node);
+                        if (active) activeButton.current = node;
+                      }}
                       className="flex min-w-0 flex-1 items-start gap-2 text-left"
                       onClick={() => {
                         onSelectScene(scene.id);
@@ -515,13 +540,7 @@ export function ScriptStudio({
                       >
                         <BeatActionsToolbar
                           beat={beat}
-                          editButtonRef={(node) => {
-                            if (node) {
-                              beatEditButtonRefs.current.set(index, node);
-                            } else {
-                              beatEditButtonRefs.current.delete(index);
-                            }
-                          }}
+                          editButtonRef={focusRestore.registerTarget(`beat:${index}`)}
                           index={index}
                           isEditing={isEditing}
                           onMoveDown={() => moveBeat(index, 1)}
@@ -529,7 +548,7 @@ export function ScriptStudio({
                           onRemove={() => removeBeat(index)}
                           onToggleEdit={() => {
                             if (isEditing) {
-                              restoreFocusBeatRef.current = index;
+                              focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
                               setEditingBeatIndex(null);
                             } else {
                               setEditingBeatIndex(index);
@@ -600,7 +619,7 @@ export function ScriptStudio({
                                   if (event.key === "Escape") {
                                     event.preventDefault();
                                     event.stopPropagation();
-                                    restoreFocusBeatRef.current = index;
+                                    focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
                                     setEditingBeatIndex(null);
                                   }
                                 }}
@@ -618,7 +637,7 @@ export function ScriptStudio({
                                 if (event.key === "Escape") {
                                   event.preventDefault();
                                   event.stopPropagation();
-                                  restoreFocusBeatRef.current = index;
+                                  focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
                                   setEditingBeatIndex(null);
                                 }
                               }}
@@ -682,10 +701,11 @@ export function ScriptStudio({
 
                 {/* Quick-add Beat Strip */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                  {BEAT_TYPES.map((type) => (
+                  {BEAT_TYPES.map((type, idx) => (
                     <Button
                       key={type}
                       onClick={() => addBeat(type)}
+                      ref={idx === 0 ? addBeatButtonRef : undefined}
                       size="sm"
                       type="button"
                       variant="outline"
@@ -910,7 +930,7 @@ export function ScriptStudio({
         <div className="script-paper flex w-full flex-col items-center justify-center gap-3 p-8 text-center">
           <Script className="size-6 text-foreground-muted" />
           <p className="text-sm text-foreground-muted">{screenplay.source.chapters.some(c => c.adaptation === null) ? "尚无场景，可在原文中核对标记的章节。" : "暂无场景"}</p>
-          <Button onClick={addScene} size="sm" type="button" variant="outline">
+          <Button onClick={addScene} ref={emptyCreateSceneButtonRef} size="sm" type="button" variant="outline">
             <Plus data-icon="start" />
             新建第一场
           </Button>

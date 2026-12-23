@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from "react";
+import type { ComponentPropsWithRef, ComponentType, ReactNode } from "react";
 import { Chip, type ChipProps } from "@appica/ui-react/chip";
 
 function hasRenderableContent(children: ReactNode): boolean {
@@ -92,7 +92,7 @@ export function ToggleChip({ pressed, variant, ...props }: ToggleChipProps) {
 }
 
 export interface SelectableRowButtonProps
-  extends Omit<ComponentPropsWithoutRef<"button">, "type" | "aria-current" | "aria-pressed"> {
+  extends Omit<ComponentPropsWithRef<"button">, "type" | "aria-current" | "aria-pressed"> {
   selected: boolean;
   selectionMode?: "current" | "pressed";
 }
