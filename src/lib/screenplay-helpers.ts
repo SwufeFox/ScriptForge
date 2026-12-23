@@ -189,6 +189,15 @@ export function getEntityRelations(screenplay: ScreenplayDocument, entityId: str
   return screenplay.relations.filter((rel) => rel.from === entityId || rel.to === entityId);
 }
 
+export function getIndexedEntityLabel(
+  entitiesById: ReadonlyMap<string, ScreenplayEntity>,
+  entityId?: string | null,
+): string {
+  if (!entityId) return "";
+  const found = entitiesById.get(entityId);
+  return found ? found.name || found.id : entityId;
+}
+
 export function getEntityLabel(entities: ScreenplayEntity[], entityId?: string | null): string {
   if (!entityId) return "";
   const found = entities.find((item) => item.id === entityId);

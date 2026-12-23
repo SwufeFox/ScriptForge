@@ -1,13 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { memo, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget, TouchedTarget } from "../types/api";
 import { getEntityLabel } from "../lib/screenplay-helpers";
+import type { DraftController } from "../lib/use-debounced-draft";
 import { ScriptStudio } from "./script-studio";
 
 const StoryGraph = dynamic(() => import("./story-graph").then(m => m.StoryGraph));
@@ -29,16 +30,26 @@ interface ResultPanelProps {
   touched?: TouchedTarget;
   onChange: (doc: ScreenplayDocument) => void;
   onGraph: (target?: AgentTarget) => void;
+  draftController?: DraftController;
 }
 
-export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph, draftController }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
-  function chooseEntity(id: string | null) {
+  const entitiesRef = useRef(screenplay.entities);
+  entitiesRef.current = screenplay.entities;
+
+  const chooseEntity = useCallback((id: string | null) => {
     setEntity(id);
     if (id) setRelation(null);
-    onGraph(id ? { kind: "entity", id, label: getEntityLabel(screenplay.entities, id) } : undefined);
-  }
+    onGraph(id ? { kind: "entity", id, label: getEntityLabel(entitiesRef.current, id) } : undefined);
+  }, [onGraph]);
+
+  const handleInspectEntity = useCallback((id: string) => {
+    chooseEntity(id);
+    onTab("graph");
+  }, [chooseEntity, onTab]);
+
   function chooseRelation(id: string | null) {
     setRelation(id);
     if (id) setEntity(null);
@@ -47,7 +58,7 @@ export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab
   }
   return <div className="result-room">
     {active === "script" ? <ScriptStudio screenplay={screenplay} selectedSceneId={selected} onSelectScene={onSelect} onChange={onChange} touched={touched}
-      chapter={chapter} onReadChapter={onReadChapter} onInspectEntity={id => { chooseEntity(id); onTab("graph"); }} />
+      chapter={chapter} onReadChapter={onReadChapter} onInspectEntity={handleInspectEntity} draftController={draftController} />
     : active === "graph" ? <StoryGraph screenplay={screenplay} selectedEntityId={entity} selectedRelationId={relation}
       onSelectEntity={chooseEntity} onSelectRelation={chooseRelation} onChange={onChange} touched={touched}
       onJumpToScene={id => { onSelect(id); onTab("script"); }} />
