@@ -13,13 +13,30 @@ export interface Manuscript {
   words: number;
 }
 
+function extractMarkdownTitle(source: string): { title: string; offset: number } | null {
+  if (!source.startsWith("#")) return null;
+  const firstNewline = source.indexOf("\n");
+  if (firstNewline < 0) return null;
+  const lineEnd = firstNewline > 0 && source[firstNewline - 1] === "\r" ? firstNewline - 1 : firstNewline;
+  let cursor = 1;
+  while (cursor < lineEnd && (source[cursor] === " " || source[cursor] === "\t")) {
+    cursor++;
+  }
+  if (cursor === 1 || cursor >= lineEnd) return null;
+  const rawTitle = source.slice(cursor, lineEnd);
+  if (rawTitle.includes("\r")) return null;
+  const title = rawTitle.trim();
+  if (!title) return null;
+  return { title, offset: firstNewline + 1 };
+}
+
 export function parseManuscript(text: string): Manuscript {
   const marker = startMarker.exec(text);
   const header = marker ? text.slice(0, marker.index) : "";
   const start = marker ? marker.index + marker[0].length : 0;
   const source = text.slice(start, marker ? endMarker.exec(text)?.index : undefined).trim();
-  const markdownTitle = source.match(/^#[ \t]+(.+?)[ \t]*\r?\n/);
-  const body = source.slice(markdownTitle?.[0].length ?? 0).replace(/^#{1,6}[ \t]+(?=第|楔子|序章|前言|chapter\b)/gim, "").trim();
+  const markdownTitle = extractMarkdownTitle(source);
+  const body = source.slice(markdownTitle?.offset ?? 0).replace(/^#{1,6}[ \t]+(?=第|楔子|序章|前言|chapter\b)/gim, "").trim();
   const headings = Array.from(body.matchAll(heading));
   const chapters: SourceChapterInput[] = [];
   const first = headings[0]?.index ?? body.length;
@@ -32,7 +49,7 @@ export function parseManuscript(text: string): Manuscript {
   }
   if (body && !chapters.length) chapters.push({ index: 1, title: "全文", content: body });
   return {
-    title: header.match(/^Title:[ \t]*(.+)$/im)?.[1].trim() ?? markdownTitle?.[1].replace(/^《|》$/g, "").trim() ?? "",
+    title: header.match(/^Title:[ \t]*(.+)$/im)?.[1].trim() ?? markdownTitle?.title.replace(/^《|》$/g, "").trim() ?? "",
     author: header.match(/^Author:[ \t]*(.+)$/im)?.[1].trim() ?? "",
     chapters,
     indexed: Boolean(headings.length && chapters.length),

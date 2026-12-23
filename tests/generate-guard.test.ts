@@ -650,4 +650,93 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
 
     assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
   });
+
+  it("rejects oversized POST /api/auth/session bodies via Content-Length and streamed chunks with HTTP 413", async () => {
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: "https://studio.example.com",
+      "Sec-Fetch-Site": "same-origin",
+    };
+
+    // Oversized body with Content-Length (intentionally invalid JSON to prove 413 precedes JSON.parse)
+    const invalidOversized = "{not-valid-json-" + "a".repeat(5000);
+    const contentLengthRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Length": String(Buffer.byteLength(invalidOversized)),
+        },
+        body: invalidOversized,
+      }),
+    );
+    assert.equal(contentLengthRes.status, 413);
+    const contentLengthJson = (await contentLengthRes.json()) as { error: string };
+    assert.match(contentLengthJson.error, /请求体过大/);
+    assert.ok(!contentLengthJson.error.includes("分批改编"));
+
+    // Oversized streamed body without Content-Length (> 4 KiB)
+    const encoder = new TextEncoder();
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"token":"'));
+        controller.enqueue(encoder.encode("a".repeat(5000)));
+        controller.enqueue(encoder.encode('"}'));
+        controller.close();
+      },
+    });
+    const streamedRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: oversizedStream,
+        // @ts-expect-error Node fetch RequestInit supports duplex
+        duplex: "half",
+      }),
+    );
+    assert.equal(streamedRes.status, 413);
+    const streamedJson = (await streamedRes.json()) as { error: string };
+    assert.match(streamedJson.error, /请求体过大/);
+    assert.ok(!streamedJson.error.includes("分批改编"));
+
+    // Malformed and empty JSON bodies return HTTP 400
+    const malformedRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: "{bad-json",
+      }),
+    );
+    assert.equal(malformedRes.status, 400);
+
+    const emptyRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: "",
+      }),
+    );
+    assert.equal(emptyRes.status, 400);
+
+    // Token exceeding 1024 chars within 4 KiB body limit returns HTTP 401
+    const overlongTokenRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ token: "a".repeat(1025) }),
+      }),
+    );
+    assert.equal(overlongTokenRes.status, 401);
+
+    // Valid normal-sized login still succeeds with HTTP 200 and sets sf_session cookie
+    const validRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(validRes.status, 200);
+    assert.ok((validRes.headers.get("set-cookie") ?? "").includes("sf_session="));
+  });
 });
