@@ -1,6 +1,17 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { RefObject } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
@@ -29,20 +40,24 @@ import {
   BEAT_TYPES,
   INT_EXT_OPTIONS,
   createEntityPreviewIndex,
-  getEntityLabel,
+  getIndexedEntityLabel,
   nextId,
   validateChapterList,
+  type EntityPreviewIndex,
 } from "../lib/screenplay-helpers";
+import type { LiveOutput } from "../features/workspace/live-output";
 import type { TouchedTarget } from "../types/api";
 import type {
   BeatType,
   InteriorExterior,
   ScreenplayBeat,
   ScreenplayDocument,
+  ScreenplayEntity,
   ScreenplayScene,
 } from "../types/screenplay";
 import { EntityPreview } from "./entity-preview";
 import { DirectEdit, useDirection } from "./direct-edit";
+import { StatusBadge } from "./a11y-primitives";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 import { Toggle } from "@appica/ui-react/toggle";
 import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
@@ -51,6 +66,13 @@ import {
   useFocusRestoration,
 } from "../lib/use-focus-restoration";
 import { useRovingFocus } from "../lib/use-roving-focus";
+import {
+  createDraftController,
+  selectLiveBeatEdit,
+  selectLiveTitleEdit,
+  useDebouncedDraft,
+  type DraftController,
+} from "../lib/use-debounced-draft";
 
 const BEAT_ACTION_IDS = ["direct-edit", "edit", "move-up", "move-down", "remove"] as const;
 
@@ -62,14 +84,13 @@ interface BeatActionsToolbarProps {
   totalBeats: number;
   isEditing: boolean;
   running: boolean;
-  editButtonRef: (node: HTMLButtonElement | null) => void;
-  onToggleEdit: () => void;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
-  onRemove: () => void;
+  onRegisterEditButton: (index: number, node: HTMLButtonElement | null) => void;
+  onToggleEdit: (index: number) => void;
+  onMoveBeat: (index: number, direction: -1 | 1) => void;
+  onRemoveBeat: (index: number) => void;
 }
 
-function BeatActionsToolbar({
+const BeatActionsToolbar = memo(function BeatActionsToolbar({
   sceneId,
   sceneTitle,
   beat,
@@ -77,17 +98,30 @@ function BeatActionsToolbar({
   totalBeats,
   isEditing,
   running,
-  editButtonRef,
+  onRegisterEditButton,
   onToggleEdit,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onMoveBeat,
+  onRemoveBeat,
 }: BeatActionsToolbarProps) {
   const roving = useRovingFocus<HTMLButtonElement>({
     items: BEAT_ACTION_IDS,
     preferredId: "edit",
     orientation: "horizontal",
   });
+
+  const rovingEditRef = roving.registerItem("edit");
+  const editRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      rovingEditRef(node);
+      onRegisterEditButton(index, node);
+    },
+    [rovingEditRef, onRegisterEditButton, index],
+  );
+
+  const handleToggleEdit = useCallback(() => onToggleEdit(index), [onToggleEdit, index]);
+  const handleMoveUp = useCallback(() => onMoveBeat(index, -1), [onMoveBeat, index]);
+  const handleMoveDown = useCallback(() => onMoveBeat(index, 1), [onMoveBeat, index]);
+  const handleRemove = useCallback(() => onRemoveBeat(index), [onRemoveBeat, index]);
 
   return (
     <Toolbar
@@ -115,13 +149,10 @@ function BeatActionsToolbar({
         aria-pressed={isEditing}
         className="beat-edit-action"
         disabled={running}
-        onClick={onToggleEdit}
+        onClick={handleToggleEdit}
         onFocus={() => roving.setActiveId("edit")}
         onKeyDown={(event) => roving.handleKeyDown("edit", event)}
-        ref={(node) => {
-          roving.registerItem("edit")(node);
-          editButtonRef(node);
-        }}
+        ref={editRef}
         render={
           <Button size="icon-sm" type="button" variant="ghost">
             <Pencil />
@@ -132,7 +163,7 @@ function BeatActionsToolbar({
       <ToolbarButton
         aria-label="上移"
         disabled={index === 0 || running}
-        onClick={onMoveUp}
+        onClick={handleMoveUp}
         onFocus={() => roving.setActiveId("move-up")}
         onKeyDown={(event) => roving.handleKeyDown("move-up", event)}
         ref={roving.registerItem("move-up")}
@@ -146,7 +177,7 @@ function BeatActionsToolbar({
       <ToolbarButton
         aria-label="下移"
         disabled={index === totalBeats - 1 || running}
-        onClick={onMoveDown}
+        onClick={handleMoveDown}
         onFocus={() => roving.setActiveId("move-down")}
         onKeyDown={(event) => roving.handleKeyDown("move-down", event)}
         ref={roving.registerItem("move-down")}
@@ -160,7 +191,7 @@ function BeatActionsToolbar({
       <ToolbarButton
         aria-label="移除片段"
         disabled={running}
-        onClick={onRemove}
+        onClick={handleRemove}
         onFocus={() => roving.setActiveId("remove")}
         onKeyDown={(event) => roving.handleKeyDown("remove", event)}
         ref={roving.registerItem("remove")}
@@ -173,7 +204,724 @@ function BeatActionsToolbar({
       />
     </Toolbar>
   );
+});
+
+interface SceneRailProps {
+  headingId: string;
+  scenes: ScreenplayScene[];
+  selectedSceneId: string | null;
+  touchedSceneId: string | null;
+  entitiesById: ReadonlyMap<string, ScreenplayEntity>;
+  activeButtonRef: RefObject<HTMLButtonElement | null>;
+  createSceneButtonRef: RefObject<HTMLButtonElement | null>;
+  registerSceneTarget: (id: string) => (node: HTMLButtonElement | null) => void;
+  onSelectScene: (sceneId: string) => void;
+  onMoveScene: (index: number, direction: -1 | 1) => void;
+  onAddScene: () => void;
 }
+
+const SceneRail = memo(function SceneRail({
+  headingId,
+  scenes,
+  selectedSceneId,
+  touchedSceneId,
+  entitiesById,
+  activeButtonRef,
+  createSceneButtonRef,
+  registerSceneTarget,
+  onSelectScene,
+  onMoveScene,
+  onAddScene,
+}: SceneRailProps) {
+  return (
+    <aside className="scene-rail flex min-h-0 min-w-0 shrink-0 flex-col gap-2" aria-labelledby={headingId}>
+      <div className="flex items-center justify-between gap-2 px-2">
+        <h2 id={headingId} className="text-xs font-medium tracking-wide text-foreground-muted">
+          场次 · {scenes.length}
+        </h2>
+        <Button onClick={onAddScene} ref={createSceneButtonRef} size="sm" type="button" variant="ghost">
+          <Plus data-icon="start" />
+          新建
+        </Button>
+      </div>
+
+      <ScrollArea className="min-h-0 max-lg:h-19 lg:flex-1" scrollShadow scrollbarVisibility="auto" viewportProps={{ "aria-label": "场次列表" }}>
+        <div className="flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:pb-5">
+          {scenes.length === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-foreground-muted">
+              暂无场景
+            </div>
+          ) : (
+            scenes.map((scene, index) => {
+              const active = selectedSceneId === scene.id;
+              const isLive = touchedSceneId === scene.id;
+              return (
+                <div
+                  className={`group relative flex shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 transition-colors max-lg:max-w-56 lg:shrink ${
+                    active
+                      ? "bg-background shadow-xs ring-1 ring-border"
+                      : "hover:bg-background-soft"
+                  }`}
+                  key={scene.id}
+                >
+                  <button
+                    aria-current={active ? "page" : undefined}
+                    ref={(node) => {
+                      registerSceneTarget(`scene:${scene.id}`)(node);
+                      if (active) activeButtonRef.current = node;
+                    }}
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    onClick={() => onSelectScene(scene.id)}
+                    type="button"
+                  >
+                    <span className="mt-0.5 flex items-center gap-1 font-mono text-xs text-foreground-muted">
+                      {isLive ? <StatusBadge label="已更新" shortLabel="新" /> : null}
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-foreground-intense">
+                        {scene.title || scene.id}
+                      </span>
+                      <span className="mt-0.5 block truncate font-mono text-xs text-foreground-muted">
+                        {scene.slugline.interior_exterior ? `${scene.slugline.interior_exterior} · ` : ""}
+                        {getIndexedEntityLabel(entitiesById, scene.slugline.location_id) || "未定地点"}
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="flex shrink-0 items-center self-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                    <Button
+                      aria-label="上移场次"
+                      className="text-foreground-muted hover:text-foreground"
+                      disabled={index === 0}
+                      onClick={() => onMoveScene(index, -1)}
+                      size="icon-sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <ArrowUp />
+                    </Button>
+                    <Button
+                      aria-label="下移场次"
+                      className="text-foreground-muted hover:text-foreground"
+                      disabled={index === scenes.length - 1}
+                      onClick={() => onMoveScene(index, 1)}
+                      size="icon-sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <ArrowDown />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </ScrollArea>
+    </aside>
+  );
+});
+
+interface SceneTitleInputProps {
+  sceneId: string;
+  title: string;
+  running: boolean;
+  live: LiveOutput;
+  draftController: DraftController;
+  onCommitTitle: (sceneId: string, title: string) => void;
+}
+
+const SceneTitleInput = memo(function SceneTitleInput({
+  sceneId,
+  title,
+  running,
+  live,
+  draftController,
+  onCommitTitle,
+}: SceneTitleInputProps) {
+  const getLiveTitle = useCallback(
+    () => selectLiveTitleEdit(live, sceneId),
+    [live, sceneId],
+  );
+  const liveTitle = useSyncExternalStore(live.subscribe, getLiveTitle, getLiveTitle);
+
+  const commitTitle = useCallback(
+    (nextTitle: string) => {
+      onCommitTitle(sceneId, nextTitle);
+    },
+    [onCommitTitle, sceneId],
+  );
+
+  const titleDraft = useDebouncedDraft(title, commitTitle, {
+    controller: draftController,
+  });
+
+  return (
+    <input
+      aria-label="场景标题"
+      className="book-type w-full bg-transparent py-1 text-2xl font-semibold text-foreground-intense outline-none placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-ring-input sm:text-3xl"
+      onChange={(event) => titleDraft.onChange(event.target.value)}
+      onBlur={titleDraft.flush}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          titleDraft.flush();
+        }
+      }}
+      placeholder="无标题场次"
+      value={liveTitle ?? titleDraft.value}
+      readOnly={running}
+      data-live-edit={liveTitle !== undefined || undefined}
+    />
+  );
+});
+
+interface BeatRowProps {
+  sceneId: string;
+  sceneTitle: string;
+  savedBeat: ScreenplayBeat;
+  index: number;
+  totalBeats: number;
+  isEditing: boolean;
+  focused: boolean;
+  running: boolean;
+  live: LiveOutput;
+  entityOptions: ScreenplayEntity[];
+  entityIndex: EntityPreviewIndex;
+  screenplay: ScreenplayDocument;
+  draftController: DraftController;
+  onInspectEntity: (entityId: string) => void;
+  onStartEdit: (index: number) => void;
+  onToggleEdit: (index: number) => void;
+  onCloseEdit: (index: number, restoreFocus: boolean) => void;
+  onUpdateBeat: (index: number, patch: Partial<ScreenplayBeat>) => void;
+  onMoveBeat: (index: number, direction: -1 | 1) => void;
+  onRemoveBeat: (index: number) => void;
+  onRegisterEditButton: (index: number, node: HTMLButtonElement | null) => void;
+}
+
+const BeatRow = memo(function BeatRow({
+  sceneId,
+  sceneTitle,
+  savedBeat,
+  index,
+  totalBeats,
+  isEditing,
+  focused,
+  running,
+  live,
+  entityOptions,
+  entityIndex,
+  screenplay,
+  draftController,
+  onInspectEntity,
+  onStartEdit,
+  onToggleEdit,
+  onCloseEdit,
+  onUpdateBeat,
+  onMoveBeat,
+  onRemoveBeat,
+  onRegisterEditButton,
+}: BeatRowProps) {
+  const getLiveBeat = useCallback(
+    () => selectLiveBeatEdit(live, sceneId, index),
+    [live, sceneId, index],
+  );
+  const liveBeatText = useSyncExternalStore(live.subscribe, getLiveBeat, getLiveBeat);
+  const preview = liveBeatText !== undefined;
+  const beat = preview ? { ...savedBeat, content: liveBeatText } : savedBeat;
+
+  const commitEmotion = useCallback(
+    (nextEmotion: string) => {
+      onUpdateBeat(index, { emotion: nextEmotion || null });
+    },
+    [onUpdateBeat, index],
+  );
+  const commitContent = useCallback(
+    (nextContent: string) => {
+      onUpdateBeat(index, { content: nextContent });
+    },
+    [onUpdateBeat, index],
+  );
+
+  const emotionDraft = useDebouncedDraft(savedBeat.emotion ?? "", commitEmotion, {
+    controller: draftController,
+  });
+  const contentDraft = useDebouncedDraft(savedBeat.content, commitContent, {
+    controller: draftController,
+  });
+
+  const handleEscape = useCallback(
+    (event: React.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        emotionDraft.flush();
+        contentDraft.flush();
+        onCloseEdit(index, true);
+      }
+    },
+    [emotionDraft, contentDraft, onCloseEdit, index],
+  );
+
+  return (
+    <div
+      data-beat={index}
+      data-targeted={focused || undefined}
+      data-working={(running && focused) || undefined}
+      data-live-edit={preview || undefined}
+      className={`group relative rounded-lg px-2 py-2 transition-colors ${
+        isEditing
+          ? "bg-background-subtle ring-1 ring-border-strong"
+          : "hover:bg-background-subtle"
+      }`}
+      onClick={() => {
+        if (!isEditing && !window.getSelection()?.toString() && !running) {
+          onStartEdit(index);
+        }
+      }}
+    >
+      <BeatActionsToolbar
+        beat={savedBeat}
+        index={index}
+        isEditing={isEditing}
+        onMoveBeat={onMoveBeat}
+        onRegisterEditButton={onRegisterEditButton}
+        onRemoveBeat={onRemoveBeat}
+        onToggleEdit={onToggleEdit}
+        running={running}
+        sceneId={sceneId}
+        sceneTitle={sceneTitle}
+        totalBeats={totalBeats}
+      />
+
+      {isEditing ? (
+        <div className="space-y-2.5 pt-1" onClick={(event) => event.stopPropagation()}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              onValueChange={(value) => {
+                if (typeof value === "string") {
+                  onUpdateBeat(index, {
+                    type: value as BeatType,
+                    entity_id: value === "dialogue" ? beat.entity_id : undefined,
+                  });
+                }
+              }}
+              size="sm"
+              value={beat.type}
+            >
+              <SelectTrigger aria-label="片段类型" className="w-28">
+                <SelectValue>{BEAT_TYPE_LABEL[beat.type]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {BEAT_TYPES.map((type) => (
+                  <SelectItem key={type} value={type}>
+                    {BEAT_TYPE_LABEL[type]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {beat.type === "dialogue" ? (
+              <Select
+                onValueChange={(value) =>
+                  onUpdateBeat(index, {
+                    entity_id: typeof value === "string" ? value : null,
+                  })
+                }
+                size="sm"
+                value={beat.entity_id || null}
+              >
+                <SelectTrigger aria-label="说话实体" className="w-40" clearable>
+                  <SelectValue placeholder="说话实体">
+                    {getIndexedEntityLabel(entityIndex.entitiesById, beat.entity_id) || undefined}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {entityOptions.map((entity) => (
+                    <SelectItem key={entity.id} value={entity.id}>
+                      {entity.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+
+            <Input
+              aria-label="情绪或提示"
+              className="w-32"
+              inputSize="sm"
+              onBlur={emotionDraft.flush}
+              onChange={(event) => emotionDraft.onChange(event.target.value)}
+              onKeyDown={handleEscape}
+              placeholder="情绪 / 语气"
+              value={emotionDraft.value}
+            />
+          </div>
+
+          <Textarea
+            autoFocus
+            className="text-sm leading-7"
+            inputSize="sm"
+            onChange={(event) => contentDraft.onChange(event.target.value)}
+            onKeyDown={handleEscape}
+            aria-label="剧本片段"
+            onBlur={(event) => {
+              contentDraft.flush();
+              if (!event.currentTarget.parentElement?.parentElement?.contains(event.relatedTarget)) {
+                onCloseEdit(index, false);
+              }
+            }}
+            placeholder="写下动作、对白或镜头调度…"
+            rows={3}
+            value={contentDraft.value}
+          />
+        </div>
+      ) : beat.type === "dialogue" ? (
+        <div className="mx-auto max-w-md space-y-1.5 text-center">
+          <div className="flex items-center justify-center gap-1.5">
+            {beat.entity_id ? (
+              <EntityPreview
+                className="text-sm font-semibold tracking-wide text-foreground-intense"
+                entityId={beat.entity_id}
+                entityIndex={entityIndex}
+                onInspectEntity={onInspectEntity}
+                screenplay={screenplay}
+              />
+            ) : (
+              <span className="text-sm font-semibold text-foreground-muted">
+                未指定角色
+              </span>
+            )}
+            {beat.emotion ? (
+              <span className="text-xs text-foreground-muted">
+                （{beat.emotion}）
+              </span>
+            ) : null}
+          </div>
+          <p className="script-copy book-type text-foreground-intense">
+            {beat.content || "点击输入对白…"}
+          </p>
+        </div>
+      ) : beat.type === "transition" ? (
+        <p className="text-right font-mono text-xs font-semibold tracking-wider text-foreground-muted uppercase">
+          {beat.content || "CUT TO:"}
+        </p>
+      ) : beat.type === "note" ? (
+        <div className="border-l-2 border-primary-muted pl-3 text-xs leading-6 text-foreground-muted italic">
+          {beat.content || "点击输入备注…"}
+        </div>
+      ) : (
+        <p className="text-sm leading-7 text-foreground">
+          {beat.content || "点击输入动作描写…"}
+          {beat.emotion ? (
+            <span className="ms-2 font-mono text-xs text-foreground-subtle">
+              [{beat.emotion}]
+            </span>
+          ) : null}
+        </p>
+      )}
+    </div>
+  );
+});
+
+interface SceneFormViewProps {
+  scene: ScreenplayScene;
+  entityOptions: ScreenplayEntity[];
+  entityIndex: EntityPreviewIndex;
+  draftController: DraftController;
+  onUpdateScene: (sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) => void;
+}
+
+const SceneFormView = memo(function SceneFormView({
+  scene,
+  entityOptions,
+  entityIndex,
+  draftController,
+  onUpdateScene,
+}: SceneFormViewProps) {
+  const sceneId = scene.id;
+
+  const commitTitle = useCallback(
+    (nextTitle: string) => {
+      onUpdateScene(sceneId, (current) => ({ ...current, title: nextTitle }));
+    },
+    [onUpdateScene, sceneId],
+  );
+  const commitTime = useCallback(
+    (nextTime: string) => {
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        slugline: { ...current.slugline, time: nextTime || null },
+      }));
+    },
+    [onUpdateScene, sceneId],
+  );
+  const commitSummary = useCallback(
+    (nextSummary: string) => {
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        summary: nextSummary || null,
+      }));
+    },
+    [onUpdateScene, sceneId],
+  );
+  const commitObjective = useCallback(
+    (nextObjective: string) => {
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        objective: nextObjective || null,
+      }));
+    },
+    [onUpdateScene, sceneId],
+  );
+  const commitAdaptationReason = useCallback(
+    (nextReason: string) => {
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        notes: { ...current.notes, adaptation_reason: nextReason || null },
+      }));
+    },
+    [onUpdateScene, sceneId],
+  );
+  const commitOpenQuestions = useCallback(
+    (nextQuestions: string) => {
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        notes: {
+          ...current.notes,
+          open_questions: nextQuestions
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean),
+        },
+      }));
+    },
+    [onUpdateScene, sceneId],
+  );
+
+  const savedChaptersText = scene.source_chapters.join(", ");
+  const [chapterDraft, setChapterDraft] = useState(savedChaptersText);
+  const [chapterError, setChapterError] = useState("");
+
+  useEffect(() => {
+    setChapterDraft(savedChaptersText);
+    setChapterError("");
+  }, [scene.id, savedChaptersText]);
+
+  const commitChapters = useCallback(
+    (raw: string) => {
+      const result = validateChapterList(raw);
+      if (!result.ok) {
+        setChapterError(result.error);
+        return;
+      }
+      setChapterError("");
+      setChapterDraft(result.chapters.join(", "));
+      if (result.chapters.join(",") === scene.source_chapters.join(",")) return;
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        source_chapters: result.chapters,
+        evidence:
+          current.evidence && !result.chapters.includes(current.evidence.chapter_index)
+            ? null
+            : current.evidence,
+      }));
+    },
+    [onUpdateScene, scene.source_chapters, sceneId],
+  );
+
+  const titleDraft = useDebouncedDraft(scene.title, commitTitle, { controller: draftController });
+  const timeDraft = useDebouncedDraft(scene.slugline.time ?? "", commitTime, { controller: draftController });
+  const summaryDraft = useDebouncedDraft(scene.summary ?? "", commitSummary, { controller: draftController });
+  const objectiveDraft = useDebouncedDraft(scene.objective ?? "", commitObjective, { controller: draftController });
+  const reasonDraft = useDebouncedDraft(scene.notes?.adaptation_reason ?? "", commitAdaptationReason, { controller: draftController });
+  const openQuestionsValue = useMemo(
+    () => (scene.notes?.open_questions ?? []).join("\n"),
+    [scene.notes?.open_questions],
+  );
+  const openQuestionsDraft = useDebouncedDraft(openQuestionsValue, commitOpenQuestions, {
+    controller: draftController,
+  });
+
+  return (
+    <ScrollArea className="min-h-0 flex-1" key={scene.id} scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
+      <div className="space-y-5 p-6 pb-10">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
+          <Field>
+            <FieldLabel>场景标题</FieldLabel>
+            <Input
+              inputSize="sm"
+              onBlur={titleDraft.flush}
+              onChange={(event) => titleDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") titleDraft.flush();
+              }}
+              value={titleDraft.value}
+            />
+          </Field>
+          <Field invalid={Boolean(chapterError)}>
+            <FieldLabel>来源章节</FieldLabel>
+            <Input
+              inputSize="sm"
+              onBlur={(event) => commitChapters(event.target.value)}
+              onChange={(event) => {
+                setChapterDraft(event.target.value);
+                if (chapterError) setChapterError("");
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitChapters(event.currentTarget.value);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setChapterDraft(savedChaptersText);
+                  setChapterError("");
+                }
+              }}
+              placeholder="1, 2"
+              value={chapterDraft}
+            />
+            <FieldDescription className="text-xs">逗号分隔正整数，如 1, 2</FieldDescription>
+            <FieldError match={Boolean(chapterError)}>{chapterError}</FieldError>
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field>
+            <FieldLabel>内外景</FieldLabel>
+            <Select
+              onValueChange={(value) => {
+                onUpdateScene(sceneId, (current) => ({
+                  ...current,
+                  slugline: { ...current.slugline, interior_exterior: value as InteriorExterior | null },
+                }));
+              }}
+              size="sm"
+              value={scene.slugline.interior_exterior}
+            >
+              <SelectTrigger className="w-full" clearable>
+                <SelectValue placeholder="未指定" />
+              </SelectTrigger>
+              <SelectContent>
+                {INT_EXT_OPTIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field>
+            <FieldLabel>地点实体</FieldLabel>
+            <Select
+              onValueChange={(value) =>
+                onUpdateScene(sceneId, (current) => ({
+                  ...current,
+                  slugline: {
+                    ...current.slugline,
+                    location_id: typeof value === "string" ? value : null,
+                  },
+                }))
+              }
+              size="sm"
+              value={scene.slugline.location_id || null}
+            >
+              <SelectTrigger className="w-full" clearable>
+                <SelectValue placeholder="选择地点实体">
+                  {getIndexedEntityLabel(entityIndex.entitiesById, scene.slugline.location_id) || undefined}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {entityOptions.map((entity) => (
+                  <SelectItem key={entity.id} value={entity.id}>
+                    {entity.name} ({entity.type})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field>
+            <FieldLabel>时间</FieldLabel>
+            <Input
+              inputSize="sm"
+              onBlur={timeDraft.flush}
+              onChange={(event) => timeDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") timeDraft.flush();
+              }}
+              placeholder="NIGHT / DAY"
+              value={timeDraft.value}
+            />
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field>
+            <FieldLabel>场景摘要</FieldLabel>
+            <Textarea
+              inputSize="sm"
+              onBlur={summaryDraft.flush}
+              onChange={(event) => summaryDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") summaryDraft.flush();
+              }}
+              rows={3}
+              value={summaryDraft.value}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>戏剧目标</FieldLabel>
+            <Textarea
+              inputSize="sm"
+              onBlur={objectiveDraft.flush}
+              onChange={(event) => objectiveDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") objectiveDraft.flush();
+              }}
+              rows={3}
+              value={objectiveDraft.value}
+            />
+          </Field>
+        </div>
+
+        <Separator />
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field>
+            <FieldLabel>改编意图</FieldLabel>
+            <Textarea
+              inputSize="sm"
+              onBlur={reasonDraft.flush}
+              onChange={(event) => reasonDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") reasonDraft.flush();
+              }}
+              rows={3}
+              value={reasonDraft.value}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>待定线索（每行一条）</FieldLabel>
+            <Textarea
+              inputSize="sm"
+              onBlur={openQuestionsDraft.flush}
+              onChange={(event) => openQuestionsDraft.onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") openQuestionsDraft.flush();
+              }}
+              rows={3}
+              value={openQuestionsDraft.value}
+            />
+          </Field>
+        </div>
+      </div>
+    </ScrollArea>
+  );
+});
 
 interface ScriptStudioProps {
   screenplay: ScreenplayDocument;
@@ -184,6 +932,7 @@ interface ScriptStudioProps {
   chapter: number;
   onReadChapter?: (index: number, quote?: string) => void;
   touched?: TouchedTarget | null;
+  draftController?: DraftController;
 }
 
 export function ScriptStudio({
@@ -195,26 +944,19 @@ export function ScriptStudio({
   onReadChapter,
   chapter,
   touched,
+  draftController,
 }: ScriptStudioProps) {
   const { target, running, live } = useDirection();
-  const edit = useSyncExternalStore(live.subscribe, live.getEdit, live.getEdit);
   const sceneRailHeadingId = useId();
   const [mode, setMode] = useState<"sheet" | "form">("sheet");
   const [editingBeatIndex, setEditingBeatIndex] = useState<number | null>(null);
+  const [localDraftController] = useState(() => createDraftController());
+  const activeDraftController = draftController ?? localDraftController;
 
   const currentScene =
     screenplay.scenes.find((scene) => scene.id === selectedSceneId) ??
     screenplay.scenes[0] ??
     null;
-
-  const savedChaptersText = currentScene ? currentScene.source_chapters.join(", ") : "";
-  const [chapterDraft, setChapterDraft] = useState(savedChaptersText);
-  const [chapterError, setChapterError] = useState("");
-
-  useEffect(() => {
-    setChapterDraft(savedChaptersText);
-    setChapterError("");
-  }, [currentScene?.id, savedChaptersText]);
 
   const entityOptions = screenplay.entities;
   const entityIndex = useMemo(
@@ -225,7 +967,29 @@ export function ScriptStudio({
   const createSceneButtonRef = useRef<HTMLButtonElement>(null);
   const emptyCreateSceneButtonRef = useRef<HTMLButtonElement>(null);
   const addBeatButtonRef = useRef<HTMLButtonElement>(null);
-  const focusRestore = useFocusRestoration();
+  const { registerTarget, queueRestore } = useFocusRestoration();
+
+  const screenplayRef = useRef(screenplay);
+  const currentSceneIdRef = useRef<string | null>(currentScene?.id ?? null);
+  const editingBeatIndexRef = useRef<number | null>(editingBeatIndex);
+  const chapterRef = useRef(chapter);
+
+  useLayoutEffect(() => {
+    screenplayRef.current = screenplay;
+  }, [screenplay]);
+
+  useLayoutEffect(() => {
+    currentSceneIdRef.current = currentScene?.id ?? null;
+  }, [currentScene?.id]);
+
+  useLayoutEffect(() => {
+    editingBeatIndexRef.current = editingBeatIndex;
+  }, [editingBeatIndex]);
+
+  useLayoutEffect(() => {
+    chapterRef.current = chapter;
+  }, [chapter]);
+
   useEffect(() => {
     const orientation = window.matchMedia("(min-width: 64rem)");
     const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -235,39 +999,43 @@ export function ScriptStudio({
     return () => orientation.removeEventListener("change", reveal);
   }, [currentScene?.id]);
 
-  function updateScene(sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) {
-    onChange({
-      ...screenplay,
-      scenes: screenplay.scenes.map((scene) => (scene.id === sceneId ? updater(scene) : scene)),
-    });
-  }
+  const commitChange = useCallback(
+    (next: ScreenplayDocument) => {
+      screenplayRef.current = next;
+      onChange(next);
+    },
+    [onChange],
+  );
 
-  function commitChapters(raw: string) {
-    if (!currentScene) return;
-    const result = validateChapterList(raw);
-    if (!result.ok) {
-      setChapterError(result.error);
-      return;
-    }
-    setChapterError("");
-    setChapterDraft(result.chapters.join(", "));
-    if (result.chapters.join(",") === currentScene.source_chapters.join(",")) return;
-    updateScene(currentScene.id, (scene) => ({
-      ...scene,
-      source_chapters: result.chapters,
-      evidence:
-        scene.evidence && !result.chapters.includes(scene.evidence.chapter_index)
-          ? null
-          : scene.evidence,
-    }));
-  }
+  const updateScene = useCallback(
+    (sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) => {
+      const current = screenplayRef.current;
+      commitChange({
+        ...current,
+        scenes: current.scenes.map((scene) => (scene.id === sceneId ? updater(scene) : scene)),
+      });
+    },
+    [commitChange],
+  );
 
-  function addScene() {
-    const id = nextId("scene", screenplay.scenes.map((scene) => scene.id), 3);
+  const handleCommitTitle = useCallback(
+    (sceneId: string, title: string) => {
+      updateScene(sceneId, (scene) => ({
+        ...scene,
+        title,
+      }));
+    },
+    [updateScene],
+  );
+
+  const addScene = useCallback(() => {
+    activeDraftController.flushAll();
+    const current = screenplayRef.current;
+    const id = nextId("scene", current.scenes.map((scene) => scene.id), 3);
     const nextScene: ScreenplayScene = {
       id,
-      title: `新场景 ${screenplay.scenes.length + 1}`,
-      source_chapters: [chapter],
+      title: `新场景 ${current.scenes.length + 1}`,
+      source_chapters: [chapterRef.current],
       slugline: {
         interior_exterior: null,
         location_id: null,
@@ -277,197 +1045,228 @@ export function ScriptStudio({
       objective: null,
       beats: [{ type: "action", content: "" }],
     };
-    onChange({ ...screenplay, scenes: [...screenplay.scenes, nextScene] });
+    commitChange({ ...current, scenes: [...current.scenes, nextScene] });
     onSelectScene(id);
     setEditingBeatIndex(0);
-  }
+  }, [activeDraftController, commitChange, onSelectScene]);
 
-  function moveScene(index: number, direction: -1 | 1) {
-    const target = index + direction;
-    if (target < 0 || target >= screenplay.scenes.length) return;
-    const scenes = [...screenplay.scenes];
-    [scenes[index], scenes[target]] = [scenes[target], scenes[index]];
-    onChange({ ...screenplay, scenes });
-  }
+  const moveScene = useCallback(
+    (index: number, direction: -1 | 1) => {
+      activeDraftController.flushAll();
+      const current = screenplayRef.current;
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= current.scenes.length) return;
+      const scenes = [...current.scenes];
+      [scenes[index], scenes[targetIndex]] = [scenes[targetIndex], scenes[index]];
+      commitChange({ ...current, scenes });
+    },
+    [activeDraftController, commitChange],
+  );
 
-  function removeScene(sceneId: string) {
-    const sceneIds = screenplay.scenes.map((scene) => `scene:${scene.id}`);
-    const removedIndex = screenplay.scenes.findIndex((scene) => scene.id === sceneId);
-    const remaining = screenplay.scenes.filter((scene) => scene.id !== sceneId);
-    const survivingCandidates = getSurvivingFocusCandidates(sceneIds, [`scene:${sceneId}`]);
+  const removeScene = useCallback(
+    (sceneId: string) => {
+      activeDraftController.flushAll();
+      const current = screenplayRef.current;
+      const sceneIds = current.scenes.map((scene) => `scene:${scene.id}`);
+      const removedIndex = current.scenes.findIndex((scene) => scene.id === sceneId);
+      const remaining = current.scenes.filter((scene) => scene.id !== sceneId);
+      const survivingCandidates = getSurvivingFocusCandidates(sceneIds, [`scene:${sceneId}`]);
 
-    focusRestore.queueRestore([
-      ...survivingCandidates,
-      emptyCreateSceneButtonRef,
-      createSceneButtonRef,
-    ]);
+      queueRestore([
+        ...survivingCandidates,
+        emptyCreateSceneButtonRef,
+        createSceneButtonRef,
+      ]);
 
-    onChange({ ...screenplay, scenes: remaining });
-    if (currentScene?.id === sceneId) {
-      const nextScene =
-        removedIndex >= 0
-          ? remaining[Math.min(removedIndex, remaining.length - 1)]
-          : remaining[0];
-      onSelectScene(nextScene?.id ?? null);
-    }
-  }
+      commitChange({ ...current, scenes: remaining });
+      if (currentSceneIdRef.current === sceneId) {
+        const nextScene =
+          removedIndex >= 0
+            ? remaining[Math.min(removedIndex, remaining.length - 1)]
+            : remaining[0];
+        onSelectScene(nextScene?.id ?? null);
+      }
+    },
+    [activeDraftController, commitChange, onSelectScene, queueRestore],
+  );
 
-  function addBeat(type: BeatType) {
-    if (!currentScene) return;
-    const beat: ScreenplayBeat = {
-      type,
-      content: "",
-      ...(type === "dialogue" ? { entity_id: null } : {}),
-    };
-    const nextIndex = currentScene.beats.length;
-    updateScene(currentScene.id, (scene) => ({
-      ...scene,
-      beats: [...scene.beats, beat],
-    }));
-    setEditingBeatIndex(nextIndex);
-  }
+  const handleSelectScene = useCallback(
+    (sceneId: string) => {
+      activeDraftController.flushAll();
+      onSelectScene(sceneId);
+      setEditingBeatIndex(null);
+    },
+    [activeDraftController, onSelectScene],
+  );
 
-  function updateBeat(beatIndex: number, patch: Partial<ScreenplayBeat>) {
-    if (!currentScene) return;
-    updateScene(currentScene.id, (scene) => ({
-      ...scene,
-      beats: scene.beats.map((beat, idx) => (idx === beatIndex ? { ...beat, ...patch } : beat)),
-    }));
-  }
+  const handleInspectEntity = useCallback(
+    (entityId: string) => {
+      activeDraftController.flushAll();
+      onInspectEntity(entityId);
+    },
+    [activeDraftController, onInspectEntity],
+  );
 
-  function moveBeat(beatIndex: number, direction: -1 | 1) {
-    if (!currentScene) return;
-    const target = beatIndex + direction;
-    if (target < 0 || target >= currentScene.beats.length) return;
-    updateScene(currentScene.id, (scene) => {
-      const beats = [...scene.beats];
-      [beats[beatIndex], beats[target]] = [beats[target], beats[beatIndex]];
-      return { ...scene, beats };
-    });
-    if (editingBeatIndex === beatIndex) {
-      setEditingBeatIndex(target);
-    }
-  }
+  const handleReadChapter = useCallback(
+    (index: number, quote?: string) => {
+      activeDraftController.flushAll();
+      onReadChapter?.(index, quote);
+    },
+    [activeDraftController, onReadChapter],
+  );
 
-  function removeBeat(beatIndex: number) {
-    if (!currentScene) return;
-    const nextBeatIndex =
-      currentScene.beats.length > 1
-        ? Math.min(beatIndex, currentScene.beats.length - 2)
-        : -1;
+  const addBeat = useCallback(
+    (type: BeatType) => {
+      activeDraftController.flushAll();
+      const sceneId = currentSceneIdRef.current;
+      if (!sceneId) return;
+      const current = screenplayRef.current.scenes.find((scene) => scene.id === sceneId);
+      if (!current) return;
+      const beat: ScreenplayBeat = {
+        type,
+        content: "",
+        ...(type === "dialogue" ? { entity_id: null } : {}),
+      };
+      const nextIndex = current.beats.length;
+      updateScene(sceneId, (scene) => ({
+        ...scene,
+        beats: [...scene.beats, beat],
+      }));
+      setEditingBeatIndex(nextIndex);
+    },
+    [activeDraftController, updateScene],
+  );
 
-    focusRestore.queueRestore(
-      nextBeatIndex >= 0 ? [`beat:${nextBeatIndex}`, addBeatButtonRef] : [addBeatButtonRef],
-    );
+  const updateBeat = useCallback(
+    (beatIndex: number, patch: Partial<ScreenplayBeat>) => {
+      const sceneId = currentSceneIdRef.current;
+      if (!sceneId) return;
+      updateScene(sceneId, (scene) => ({
+        ...scene,
+        beats: scene.beats.map((beat, idx) => (idx === beatIndex ? { ...beat, ...patch } : beat)),
+      }));
+    },
+    [updateScene],
+  );
 
-    updateScene(currentScene.id, (scene) => ({
-      ...scene,
-      beats: scene.beats.filter((_, idx) => idx !== beatIndex),
-    }));
-    setEditingBeatIndex(null);
-  }
+  const moveBeat = useCallback(
+    (beatIndex: number, direction: -1 | 1) => {
+      activeDraftController.flushAll();
+      const sceneId = currentSceneIdRef.current;
+      if (!sceneId) return;
+      const current = screenplayRef.current.scenes.find((scene) => scene.id === sceneId);
+      if (!current) return;
+      const targetIndex = beatIndex + direction;
+      if (targetIndex < 0 || targetIndex >= current.beats.length) return;
+      updateScene(sceneId, (scene) => {
+        const beats = [...scene.beats];
+        [beats[beatIndex], beats[targetIndex]] = [beats[targetIndex], beats[beatIndex]];
+        return { ...scene, beats };
+      });
+      if (editingBeatIndexRef.current === beatIndex) {
+        setEditingBeatIndex(targetIndex);
+      }
+    },
+    [activeDraftController, updateScene],
+  );
+
+  const removeBeat = useCallback(
+    (beatIndex: number) => {
+      activeDraftController.flushAll();
+      const sceneId = currentSceneIdRef.current;
+      if (!sceneId) return;
+      const current = screenplayRef.current.scenes.find((scene) => scene.id === sceneId);
+      if (!current) return;
+      const nextBeatIndex =
+        current.beats.length > 1
+          ? Math.min(beatIndex, current.beats.length - 2)
+          : -1;
+
+      queueRestore(
+        nextBeatIndex >= 0 ? [`beat:${nextBeatIndex}`, addBeatButtonRef] : [addBeatButtonRef],
+      );
+
+      updateScene(sceneId, (scene) => ({
+        ...scene,
+        beats: scene.beats.filter((_, idx) => idx !== beatIndex),
+      }));
+      setEditingBeatIndex(null);
+    },
+    [activeDraftController, queueRestore, updateScene],
+  );
+
+  const handleRegisterBeatEditButton = useCallback(
+    (index: number, node: HTMLButtonElement | null) => {
+      registerTarget(`beat:${index}`)(node);
+    },
+    [registerTarget],
+  );
+
+  const handleStartBeatEdit = useCallback(
+    (index: number) => {
+      activeDraftController.flushAll();
+      setEditingBeatIndex(index);
+    },
+    [activeDraftController],
+  );
+
+  const handleToggleBeatEdit = useCallback(
+    (index: number) => {
+      activeDraftController.flushAll();
+      if (editingBeatIndexRef.current === index) {
+        queueRestore([`beat:${index}`, addBeatButtonRef]);
+        setEditingBeatIndex(null);
+      } else {
+        setEditingBeatIndex(index);
+      }
+    },
+    [activeDraftController, queueRestore],
+  );
+
+  const handleCloseBeatEdit = useCallback(
+    (index: number, restoreFocus: boolean) => {
+      if (restoreFocus) {
+        queueRestore([`beat:${index}`, addBeatButtonRef]);
+      }
+      setEditingBeatIndex(null);
+    },
+    [queueRestore],
+  );
+
+  const touchedSceneId = touched?.kind === "scene" ? (touched.id ?? null) : null;
 
   return (
     <div className="script-stage mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col gap-3 px-3 pt-3 lg:flex-row lg:gap-6 lg:px-6 lg:pt-5">
       <h1 className="sr-only">{currentScene ? `剧本编辑：${currentScene.title || currentScene.id}` : "剧本编辑"}</h1>
-      <aside className="scene-rail flex min-h-0 min-w-0 shrink-0 flex-col gap-2" aria-labelledby={sceneRailHeadingId}>
-        <div className="flex items-center justify-between gap-2 px-2">
-          <h2 id={sceneRailHeadingId} className="text-xs font-medium tracking-wide text-foreground-muted">
-            场次 · {screenplay.scenes.length}
-          </h2>
-          <Button onClick={addScene} ref={createSceneButtonRef} size="sm" type="button" variant="ghost">
-            <Plus data-icon="start" />
-            新建
-          </Button>
-        </div>
-
-        <ScrollArea className="min-h-0 max-lg:h-19 lg:flex-1" scrollShadow scrollbarVisibility="auto" viewportProps={{ "aria-label": "场次列表" }}>
-          <div className="flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:pb-5">
-            {screenplay.scenes.length === 0 ? (
-              <div className="px-3 py-8 text-center text-xs text-foreground-muted">
-                暂无场景
-              </div>
-            ) : (
-              screenplay.scenes.map((scene, index) => {
-                const active = currentScene?.id === scene.id;
-                const isLive = touched?.kind === "scene" && touched.id === scene.id;
-                return (
-                  <div
-                    className={`group relative flex shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 transition-colors max-lg:max-w-56 lg:shrink ${
-                      active
-                        ? "bg-background shadow-xs ring-1 ring-border"
-                        : "hover:bg-background-soft"
-                    }`}
-                    key={scene.id}
-                  >
-                    <button
-                      aria-current={active ? "page" : undefined}
-                      ref={(node) => {
-                        focusRestore.registerTarget(`scene:${scene.id}`)(node);
-                        if (active) activeButton.current = node;
-                      }}
-                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
-                      onClick={() => {
-                        onSelectScene(scene.id);
-                        setEditingBeatIndex(null);
-                      }}
-                      type="button"
-                    >
-                      <span className="mt-0.5 flex items-center gap-1 font-mono text-xs text-foreground-muted">
-                        {isLive ? (
-                          <span className="size-1.5 rounded-full bg-primary" />
-                        ) : null}
-                        {String(index + 1).padStart(2, "0")}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-foreground-intense">
-                          {scene.title || scene.id}
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-xs text-foreground-muted">
-                          {scene.slugline.interior_exterior ? `${scene.slugline.interior_exterior} · ` : ""}
-                          {getEntityLabel(entityOptions, scene.slugline.location_id) || "未定地点"}
-                        </span>
-                      </span>
-                    </button>
-
-                    <div className="flex shrink-0 items-center self-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                      <Button
-                        aria-label="上移场次"
-                        className="text-foreground-muted hover:text-foreground"
-                        disabled={index === 0}
-                        onClick={() => moveScene(index, -1)}
-                        size="icon-sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <ArrowUp />
-                      </Button>
-                      <Button
-                        aria-label="下移场次"
-                        className="text-foreground-muted hover:text-foreground"
-                        disabled={index === screenplay.scenes.length - 1}
-                        onClick={() => moveScene(index, 1)}
-                        size="icon-sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <ArrowDown />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </ScrollArea>
-      </aside>
+      <SceneRail
+        activeButtonRef={activeButton}
+        createSceneButtonRef={createSceneButtonRef}
+        entitiesById={entityIndex.entitiesById}
+        headingId={sceneRailHeadingId}
+        onAddScene={addScene}
+        onMoveScene={moveScene}
+        onSelectScene={handleSelectScene}
+        registerSceneTarget={registerTarget}
+        scenes={screenplay.scenes}
+        selectedSceneId={currentScene?.id ?? null}
+        touchedSceneId={touchedSceneId}
+      />
 
       <div className="flex min-h-0 min-w-0 flex-1">
       {currentScene ? (
         <div className="script-paper flex min-h-0 w-full flex-col overflow-hidden" data-working={running && target?.kind === "scene" && target.id === currentScene.id || undefined}>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-muted px-6 py-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <ToggleGroup aria-label="场景视图" value={[mode]} onValueChange={value => { if (value[0] === "sheet" || value[0] === "form") setMode(value[0]); }}>
+              <ToggleGroup
+                aria-label="场景视图"
+                value={[mode]}
+                onValueChange={(value) => {
+                  if (value[0] === "sheet" || value[0] === "form") {
+                    activeDraftController.flushAll();
+                    setMode(value[0]);
+                  }
+                }}
+              >
                 <Toggle value="sheet" render={<Button type="button" variant="ghost" size="sm"><Eye />成稿</Button>} />
                 <Toggle value="form" render={<Button type="button" variant="ghost" size="sm"><Pencil />结构</Button>} />
               </ToggleGroup>
@@ -478,7 +1277,7 @@ export function ScriptStudio({
                     const chapter = screenplay.source.chapters.find(c => c.index === index);
                     const label = chapter?.title.split(/\s+/)[0] || `第 ${index} 章`;
                     return onReadChapter ? (
-                      <Chip key={index} size="sm" variant="soft" title={chapter?.title} onClick={() => onReadChapter(index)}>{label}</Chip>
+                      <Chip key={index} size="sm" variant="soft" title={chapter?.title} onClick={() => handleReadChapter(index)}>{label}</Chip>
                     ) : <span className="text-xs text-foreground-muted" key={index}>{label}</span>;
                   })}
                 </div>
@@ -506,7 +1305,7 @@ export function ScriptStudio({
                         className="font-mono text-xs font-semibold text-foreground-intense"
                         entityId={currentScene.slugline.location_id}
                         entityIndex={entityIndex}
-                        onInspectEntity={onInspectEntity}
+                        onInspectEntity={handleInspectEntity}
                         screenplay={screenplay}
                       />
                     ) : (
@@ -516,19 +1315,13 @@ export function ScriptStudio({
                   </div>
 
                   {/* Seamless Title */}
-                  <input
-                    aria-label="场景标题"
-                    className="book-type w-full bg-transparent py-1 text-2xl font-semibold text-foreground-intense outline-none placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-ring-input sm:text-3xl"
-                    onChange={(event) =>
-                      updateScene(currentScene.id, (scene) => ({
-                        ...scene,
-                        title: event.target.value,
-                      }))
-                    }
-                    placeholder="无标题场次"
-                    value={edit?.field === "title" && edit.id === currentScene.id ? edit.text : currentScene.title}
-                    readOnly={running}
-                    data-live-edit={edit?.field === "title" && edit.id === currentScene.id || undefined}
+                  <SceneTitleInput
+                    draftController={activeDraftController}
+                    live={live}
+                    onCommitTitle={handleCommitTitle}
+                    running={running}
+                    sceneId={currentScene.id}
+                    title={currentScene.title}
                   />
 
                   {/* Objective & Summary */}
@@ -549,181 +1342,33 @@ export function ScriptStudio({
                 {/* Screenplay Beats Flow */}
                 <div className="space-y-3">
                   {currentScene.beats.map((savedBeat, index) => {
-                    const preview = edit?.field === "beat" && edit.id === currentScene.id && edit.beat === index;
-                    const beat = preview ? { ...savedBeat, content: edit.text } : savedBeat;
                     const isEditing = editingBeatIndex === index && !running;
                     const focused = target?.kind === "beat" && target.id === currentScene.id && target.beat === index;
                     return (
-                      <div
-                        data-beat={index} data-targeted={focused || undefined} data-working={running && focused || undefined}
-                        data-live-edit={preview || undefined}
-                        className={`group relative rounded-lg px-2 py-2 transition-colors ${
-                          isEditing
-                            ? "bg-background-subtle ring-1 ring-border-strong"
-                            : "hover:bg-background-subtle"
-                        }`}
+                      <BeatRow
+                        draftController={activeDraftController}
+                        entityIndex={entityIndex}
+                        entityOptions={entityOptions}
+                        focused={focused}
+                        index={index}
+                        isEditing={isEditing}
                         key={index}
-                        onClick={() => {
-                          if (!isEditing && !window.getSelection()?.toString() && !running) setEditingBeatIndex(index);
-                        }}
-                      >
-                        <BeatActionsToolbar
-                          beat={beat}
-                          editButtonRef={focusRestore.registerTarget(`beat:${index}`)}
-                          index={index}
-                          isEditing={isEditing}
-                          onMoveDown={() => moveBeat(index, 1)}
-                          onMoveUp={() => moveBeat(index, -1)}
-                          onRemove={() => removeBeat(index)}
-                          onToggleEdit={() => {
-                            if (isEditing) {
-                              focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
-                              setEditingBeatIndex(null);
-                            } else {
-                              setEditingBeatIndex(index);
-                            }
-                          }}
-                          running={running}
-                          sceneId={currentScene.id}
-                          sceneTitle={currentScene.title}
-                          totalBeats={currentScene.beats.length}
-                        />
-
-                        {isEditing ? (
-                          <div className="space-y-2.5 pt-1" onClick={(event) => event.stopPropagation()}>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Select
-                                onValueChange={(value) => {
-                                  if (typeof value === "string") {
-                                    updateBeat(index, {
-                                      type: value as BeatType,
-                                      entity_id: value === "dialogue" ? beat.entity_id : undefined,
-                                    });
-                                  }
-                                }}
-                                size="sm"
-                                value={beat.type}
-                              >
-                                <SelectTrigger aria-label="片段类型" className="w-28">
-                                  <SelectValue>{BEAT_TYPE_LABEL[beat.type]}</SelectValue>
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {BEAT_TYPES.map((type) => (
-                                    <SelectItem key={type} value={type}>
-                                      {BEAT_TYPE_LABEL[type]}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-
-                              {beat.type === "dialogue" ? (
-                                <Select
-                                  onValueChange={(value) =>
-                                    updateBeat(index, {
-                                      entity_id: typeof value === "string" ? value : null,
-                                    })
-                                  }
-                                  size="sm"
-                                  value={beat.entity_id || null}
-                                >
-                                  <SelectTrigger aria-label="说话实体" className="w-40" clearable>
-                                    <SelectValue placeholder="说话实体">{getEntityLabel(entityOptions, beat.entity_id) || undefined}</SelectValue>
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {entityOptions.map((entity) => (
-                                      <SelectItem key={entity.id} value={entity.id}>
-                                        {entity.name}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              ) : null}
-
-                              <Input
-                                aria-label="情绪或提示"
-                                className="w-32"
-                                inputSize="sm"
-                                onChange={(event) => updateBeat(index, { emotion: event.target.value || null })}
-                                onKeyDown={(event) => {
-                                  if (event.key === "Escape") {
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
-                                    setEditingBeatIndex(null);
-                                  }
-                                }}
-                                placeholder="情绪 / 语气"
-                                value={beat.emotion ?? ""}
-                              />
-                            </div>
-
-                            <Textarea
-                              autoFocus
-                              className="text-sm leading-7"
-                              inputSize="sm"
-                              onChange={(event) => updateBeat(index, { content: event.target.value })}
-                              onKeyDown={(event) => {
-                                if (event.key === "Escape") {
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  focusRestore.queueRestore([`beat:${index}`, addBeatButtonRef]);
-                                  setEditingBeatIndex(null);
-                                }
-                              }}
-                              aria-label="剧本片段"
-                              onBlur={event => {
-                                if (!event.currentTarget.parentElement?.parentElement?.contains(event.relatedTarget)) setEditingBeatIndex(null);
-                              }}
-                              placeholder="写下动作、对白或镜头调度…"
-                              rows={3}
-                              value={beat.content}
-                            />
-                          </div>
-                        ) : beat.type === "dialogue" ? (
-                          <div className="mx-auto max-w-md space-y-1.5 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
-                              {beat.entity_id ? (
-                                <EntityPreview
-                                  className="text-sm font-semibold tracking-wide text-foreground-intense"
-                                  entityId={beat.entity_id}
-                                  entityIndex={entityIndex}
-                                  onInspectEntity={onInspectEntity}
-                                  screenplay={screenplay}
-                                />
-                              ) : (
-                                <span className="text-sm font-semibold text-foreground-muted">
-                                  未指定角色
-                                </span>
-                              )}
-                              {beat.emotion ? (
-                                <span className="text-xs text-foreground-muted">
-                                  （{beat.emotion}）
-                                </span>
-                              ) : null}
-                            </div>
-                            <p className="script-copy book-type text-foreground-intense">
-                              {beat.content || "点击输入对白…"}
-                            </p>
-                          </div>
-                        ) : beat.type === "transition" ? (
-                          <p className="text-right font-mono text-xs font-semibold tracking-wider text-foreground-muted uppercase">
-                            {beat.content || "CUT TO:"}
-                          </p>
-                        ) : beat.type === "note" ? (
-                          <div className="border-l-2 border-primary-muted pl-3 text-xs leading-6 text-foreground-muted italic">
-                            {beat.content || "点击输入备注…"}
-                          </div>
-                        ) : (
-                          <p className="text-sm leading-7 text-foreground">
-                            {beat.content || "点击输入动作描写…"}
-                            {beat.emotion ? (
-                              <span className="ms-2 font-mono text-xs text-foreground-subtle">
-                                [{beat.emotion}]
-                              </span>
-                            ) : null}
-                          </p>
-                        )}
-                      </div>
+                        live={live}
+                        onCloseEdit={handleCloseBeatEdit}
+                        onInspectEntity={handleInspectEntity}
+                        onMoveBeat={moveBeat}
+                        onRegisterEditButton={handleRegisterBeatEditButton}
+                        onRemoveBeat={removeBeat}
+                        onStartEdit={handleStartBeatEdit}
+                        onToggleEdit={handleToggleBeatEdit}
+                        onUpdateBeat={updateBeat}
+                        running={running}
+                        savedBeat={savedBeat}
+                        sceneId={currentScene.id}
+                        sceneTitle={currentScene.title}
+                        screenplay={screenplay}
+                        totalBeats={currentScene.beats.length}
+                      />
                     );
                   })}
                 </div>
@@ -747,7 +1392,7 @@ export function ScriptStudio({
 
                 {currentScene.evidence && <blockquote className="border-s-2 border-border-strong ps-4 text-sm leading-7 text-foreground-muted">
                   <p className="book-type">「{currentScene.evidence.quote}」</p>
-                  {onReadChapter && <Button size="sm" variant="ghost" onClick={() => onReadChapter(currentScene.evidence!.chapter_index, currentScene.evidence!.quote)}>查看出处</Button>}
+                  {onReadChapter && <Button size="sm" variant="ghost" onClick={() => handleReadChapter(currentScene.evidence!.chapter_index, currentScene.evidence!.quote)}>查看出处</Button>}
                 </blockquote>}
                 {/* Adaptation Notes Footer */}
                 {(currentScene.notes?.adaptation_reason ||
@@ -777,191 +1422,13 @@ export function ScriptStudio({
               </div>
             </ScrollArea>
           ) : (
-            <ScrollArea className="min-h-0 flex-1" scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
-              <div className="space-y-5 p-6 pb-10">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
-                  <Field>
-                    <FieldLabel>场景标题</FieldLabel>
-                    <Input
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          title: event.target.value,
-                        }))
-                      }
-                      value={currentScene.title}
-                    />
-                  </Field>
-                  <Field invalid={Boolean(chapterError)}>
-                    <FieldLabel>来源章节</FieldLabel>
-                    <Input
-                      inputSize="sm"
-                      onBlur={(event) => commitChapters(event.target.value)}
-                      onChange={(event) => {
-                        setChapterDraft(event.target.value);
-                        if (chapterError) setChapterError("");
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          commitChapters(event.currentTarget.value);
-                        } else if (event.key === "Escape") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setChapterDraft(savedChaptersText);
-                          setChapterError("");
-                        }
-                      }}
-                      placeholder="1, 2"
-                      value={chapterDraft}
-                    />
-                    <FieldDescription className="text-xs">逗号分隔正整数，如 1, 2</FieldDescription>
-                    <FieldError match={Boolean(chapterError)}>{chapterError}</FieldError>
-                  </Field>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <Field>
-                    <FieldLabel>内外景</FieldLabel>
-                    <Select
-                      onValueChange={(value) => {
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          slugline: { ...scene.slugline, interior_exterior: value as InteriorExterior | null },
-                        }));
-                      }}
-                      size="sm"
-                      value={currentScene.slugline.interior_exterior}
-                    >
-                      <SelectTrigger className="w-full" clearable>
-                        <SelectValue placeholder="未指定" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {INT_EXT_OPTIONS.map((option) => (
-                          <SelectItem key={option} value={option}>
-                            {option}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>地点实体</FieldLabel>
-                    <Select
-                      onValueChange={(value) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          slugline: {
-                            ...scene.slugline,
-                            location_id: typeof value === "string" ? value : null,
-                          },
-                        }))
-                      }
-                      size="sm"
-                      value={currentScene.slugline.location_id || null}
-                    >
-                      <SelectTrigger className="w-full" clearable>
-                        <SelectValue placeholder="选择地点实体">{getEntityLabel(entityOptions, currentScene.slugline.location_id) || undefined}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {entityOptions.map((entity) => (
-                          <SelectItem key={entity.id} value={entity.id}>
-                            {entity.name} ({entity.type})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>时间</FieldLabel>
-                    <Input
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          slugline: { ...scene.slugline, time: event.target.value || null },
-                        }))
-                      }
-                      placeholder="NIGHT / DAY"
-                      value={currentScene.slugline.time ?? ""}
-                    />
-                  </Field>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>场景摘要</FieldLabel>
-                    <Textarea
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          summary: event.target.value || null,
-                        }))
-                      }
-                      rows={3}
-                      value={currentScene.summary ?? ""}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>戏剧目标</FieldLabel>
-                    <Textarea
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          objective: event.target.value || null,
-                        }))
-                      }
-                      rows={3}
-                      value={currentScene.objective ?? ""}
-                    />
-                  </Field>
-                </div>
-
-                <Separator />
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>改编意图</FieldLabel>
-                    <Textarea
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          notes: { ...scene.notes, adaptation_reason: event.target.value || null },
-                        }))
-                      }
-                      rows={3}
-                      value={currentScene.notes?.adaptation_reason ?? ""}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>待定线索（每行一条）</FieldLabel>
-                    <Textarea
-                      inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          notes: {
-                            ...scene.notes,
-                            open_questions: event.target.value
-                              .split(/\r?\n/)
-                              .map((line) => line.trim())
-                              .filter(Boolean),
-                          },
-                        }))
-                      }
-                      rows={3}
-                      value={(currentScene.notes?.open_questions ?? []).join("\n")}
-                    />
-                  </Field>
-                </div>
-              </div>
-            </ScrollArea>
+            <SceneFormView
+              draftController={activeDraftController}
+              entityIndex={entityIndex}
+              entityOptions={entityOptions}
+              onUpdateScene={updateScene}
+              scene={currentScene}
+            />
           )}
         </div>
       ) : (
