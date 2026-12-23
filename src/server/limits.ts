@@ -12,6 +12,7 @@ export interface RequestLimits {
   maxContextRevisions: number;
   maxDraftPendingChapters: number;
   maxDraftBlocks: number;
+  maxDraftConcurrency: number;
   agentFuel: number;
   requestTimeoutMs: number;
 }
@@ -30,6 +31,7 @@ export const DEFAULT_REQUEST_LIMITS: RequestLimits = {
   maxContextRevisions: 200,
   maxDraftPendingChapters: 20,
   maxDraftBlocks: 20,
+  maxDraftConcurrency: 4,
   agentFuel: 200,
   requestTimeoutMs: 300_000, // 5 minutes
 };
@@ -46,6 +48,17 @@ export function getRequestLimits(): RequestLimits {
   const maxChaptersPerRequest = positiveIntEnv(
     "MAX_CHAPTERS_PER_REQUEST",
     DEFAULT_REQUEST_LIMITS.maxChaptersPerRequest,
+  );
+  const maxDraftBlocks = positiveIntEnv(
+    "MAX_DRAFT_BLOCKS",
+    DEFAULT_REQUEST_LIMITS.maxDraftBlocks,
+  );
+  const maxDraftConcurrency = Math.min(
+    positiveIntEnv(
+      "MAX_DRAFT_CONCURRENCY",
+      DEFAULT_REQUEST_LIMITS.maxDraftConcurrency,
+    ),
+    maxDraftBlocks,
   );
   return {
     maxRequestBodyBytes: positiveIntEnv(
@@ -93,10 +106,8 @@ export function getRequestLimits(): RequestLimits {
       "MAX_DRAFT_PENDING_CHAPTERS",
       maxChaptersPerRequest,
     ),
-    maxDraftBlocks: positiveIntEnv(
-      "MAX_DRAFT_BLOCKS",
-      DEFAULT_REQUEST_LIMITS.maxDraftBlocks,
-    ),
+    maxDraftBlocks,
+    maxDraftConcurrency,
     agentFuel: positiveIntEnv(
       "AGENT_FUEL",
       DEFAULT_REQUEST_LIMITS.agentFuel,
