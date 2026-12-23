@@ -9,7 +9,8 @@ import type {
 } from "./screenplay";
 
 export interface SourceChapterInput extends SourceChapter {
-  content: string;
+  content?: string;
+  content_omitted?: boolean;
 }
 
 export type AgentTarget = {
@@ -77,6 +78,13 @@ export interface GenerateResponse {
   readOnly?: boolean;
 }
 
+export interface StreamDoneResponse {
+  screenplay?: ScreenplayDocument;
+  agent: AgentTrace;
+  replacement?: string;
+  readOnly?: boolean;
+}
+
 export interface TouchedTarget {
   kind: "chapter" | "entity" | "relation" | "scene";
   id?: string;
@@ -100,10 +108,10 @@ export interface BeatPreview {
 }
 
 export type ComponentPatch =
-  | { component: "activity"; description: string }
-  | { component: "scene"; index: number; fields: ScenePreview }
-  | { component: "beat"; scene: number; index: number; fields: BeatPreview }
-  | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string };
+  | { component: "activity"; description: string; append?: true }
+  | { component: "scene"; index: number; fields: ScenePreview; append?: true }
+  | { component: "beat"; scene: number; index: number; fields: BeatPreview; append?: true }
+  | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string; append?: true };
 
 export type ScreenplayMutation =
   | { op: "set_chapters"; chapters: SourceChapter[] }
@@ -129,5 +137,6 @@ export type AgentStreamEvent =
   | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string; excerpt?: string }
   | { type: "mutation"; mutation: ScreenplayMutation; touched?: TouchedTarget }
   | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
-  | { type: "done"; response: GenerateResponse }
+  | { type: "need_source"; chapter_indexes: number[] | "all"; reason?: string }
+  | { type: "done"; response: StreamDoneResponse }
   | { type: "error"; message: string };
