@@ -388,20 +388,26 @@ export function Workspace() {
     if (running) return false;
     const { snapshot, textError: currentTextError } = flushPendingText();
     if (currentTextError) { setError("请先修正剧本文本中的错误。"); return false; }
-    const payload = mapDraftToGenerateRequest(snapshot.draft, book);
     if (view === "source" && request.kind === "adapt") void import("./result-panel");
     const whole = request.kind === "adapt" && !request.chapter;
     const focus = request.kind === "adapt" ? request.chapter : view === "source" ? snapshot.chapter : undefined;
-    payload.context = {
-      chapter: focus, scene: request.kind !== "adapt" && (target.kind === "beat" || target.kind === "scene") ? target.id : undefined,
-      target: request.kind === "adapt" ? undefined : target,
-      conversation: snapshot.conversation, revisions: snapshot.revisions,
-    };
+    const activeSceneId = request.kind !== "adapt" && (target.kind === "beat" || target.kind === "scene") ? target.id : undefined;
+    const effectiveTarget = request.kind === "adapt" ? undefined : target;
+    const payload = mapDraftToGenerateRequest(snapshot.draft, book, {
+      mode: request.kind,
+      project: snapshot.document,
+      chapter: focus,
+      sceneId: activeSceneId,
+      target: effectiveTarget,
+      chapterIndexes: request.kind === "adapt" && request.chapter ? [request.chapter] : undefined,
+      conversation: snapshot.conversation,
+      revisions: snapshot.revisions,
+    });
     setHistoryOpen(false);
     setError("");
     const currentTitle = snapshot.draft.title.trim() || book.title || snapshot.document?.source.title || "未命名作品";
     const scope = request.kind === "adapt" ? whole ? currentTitle : context.label : target.label;
-    void run(snapshot, payload, request, scope).then(done => { if (done) setPin(undefined); });
+    void run(snapshot, payload, request, scope, book).then(done => { if (done) setPin(undefined); });
     return true;
   }, [running, flushPendingText, book, view, target, context.label, run]);
 

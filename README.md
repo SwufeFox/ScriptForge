@@ -105,10 +105,13 @@ flowchart LR
    | `OPENAI_API_KEY` | 是 | — | API 密钥 |
    | `SCRIPTFORGE_AUTH_SECRET` | 是 | — | 服务端访问口令与签名密钥，用于签发 HTTP-only 会话 Cookie 与签名 Bearer Token |
    | `SCRIPTFORGE_ALLOWED_ORIGINS` | 否 | 同源 | 允许访问的站点来源列表（逗号分隔，如 `https://app.example.com`）；未设置时仅允许同源请求 |
+   | `SCRIPTFORGE_TRUST_PROXY` | 否 | `false` | 设为 `true` 时信任反向代理追加的最右侧 `X-Forwarded-Host` 与 `X-Forwarded-Proto` 请求头（用于同源推导与 TLS `Secure` Cookie 判断）；未启用时默认忽略转发头。若部署在受信任反向代理（如 Nginx、Cloudflare）之后且未显式配置 `SCRIPTFORGE_ALLOWED_ORIGINS`，请开启此项 |
    | `SCRIPTFORGE_SESSION_TTL_SEC` | 否 | `86400` | 会话凭证有效期（秒） |
-   | `SCRIPTFORGE_RATE_LIMIT_MAX` | 否 | `20` | 单个客户端在时间窗口内允许的最大 `/api/generate` 请求次数 |
+   | `SCRIPTFORGE_RATE_LIMIT_MAX` | 否 | `20` | 单个会话在时间窗口内允许的最大 `/api/generate` 请求次数 |
    | `SCRIPTFORGE_RATE_LIMIT_WINDOW_MS` | 否 | `60000` | 限流滑动时间窗口长度（毫秒） |
-   | `SCRIPTFORGE_MAX_CONCURRENT_STREAMS` | 否 | `2` | 单个客户端允许的最大并发生成流数量 |
+   | `SCRIPTFORGE_MAX_CONCURRENT_STREAMS` | 否 | `2` | 单个会话允许的最大并发生成流数量 |
+   | `SCRIPTFORGE_TRUSTED_PROXY` | 否 | `none` | 可信代理 IP 提取模式（`none` / `cloudflare` / `xff`）；默认 `none` 忽略所有代理头防止伪造，Cloudflare 部署设为 `cloudflare`，标准反向代理设为 `xff` |
+   | `SCRIPTFORGE_TRUSTED_PROXY_HOPS` | 否 | `1` | `SCRIPTFORGE_TRUSTED_PROXY=xff` 时可信代理跳数（从 `X-Forwarded-For` 右侧按跳数提取真实客户端 IP） |
    | `AGENT_FUEL` | 否 | `200` | 单轮 Agent 最大工具/推理预算 |
    | `AGENT_CONTEXT_WINDOW` | 否 | `120000` | 上下文窗口大小（用于自动截断压缩） |
 
@@ -136,7 +139,7 @@ flowchart LR
 
 3. 在 **Build Variables** 与 **Runtime Variables / Secrets** 中配置环境变量：
    - **Build variable**：`NODE_VERSION` = `22`
-   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`、`SCRIPTFORGE_AUTH_SECRET`（强烈建议设为 Secret）；按需配置 `SCRIPTFORGE_ALLOWED_ORIGINS`、`SCRIPTFORGE_RATE_LIMIT_MAX`、`SCRIPTFORGE_RATE_LIMIT_WINDOW_MS`、`SCRIPTFORGE_MAX_CONCURRENT_STREAMS`、`AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
+   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`、`SCRIPTFORGE_AUTH_SECRET`（强烈建议设为 Secret）、`SCRIPTFORGE_TRUSTED_PROXY=cloudflare`（启用 `CF-Connecting-IP` 登录限流）；按需配置 `SCRIPTFORGE_ALLOWED_ORIGINS`、`SCRIPTFORGE_RATE_LIMIT_MAX`、`SCRIPTFORGE_RATE_LIMIT_WINDOW_MS`、`SCRIPTFORGE_MAX_CONCURRENT_STREAMS`、`AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
 
 > **提示**：Workers 免费版对单个 Worker 压缩体积（3 MB）与单次请求 `fetch` 子请求数（50 次）有限制。若需要频繁执行长篇全书多轮改编，建议使用 **Workers Paid** 套餐或以 Node.js 容器/VPS 部署（前面挂载 Cloudflare 代理即可原生透传 SSE）。
 

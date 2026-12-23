@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { RequestValidationError } from "@/server/errors";
-import { GenerationError, generateScreenplay } from "@/server/generate";
+import { NeedSourceError, RequestValidationError } from "@/server/errors";
+import { GenerationError, generateScreenplay, generateScreenplayStream } from "@/server/generate";
 import { guardGenerateRequest } from "@/server/request-guard";
 import { getRequestLimits } from "@/server/limits";
 import { readJsonBodyWithLimit, readRequest } from "@/server/request-validation";
@@ -55,6 +55,12 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     } catch (error) {
       const resolved = timeout.isTimedOut() ? timeout.error : error;
+      if (resolved instanceof NeedSourceError) {
+        return NextResponse.json(
+          { error: resolved.message, code: "need_source", chapter_indexes: resolved.chapterIndexes },
+          { status: 409 },
+        );
+      }
       const status = resolved instanceof GenerationError ? resolved.status : 500;
       const message = resolved instanceof GenerationError ? resolved.message : "生成失败";
       console.error("generate failed:", resolved instanceof Error ? resolved.message : "生成失败");
@@ -74,10 +80,16 @@ export async function POST(request: Request) {
       function send(event: AgentStreamEvent) {
         if (!cancelled.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       }
-      void generateScreenplay(req, { signal, onEvent: send })
+      void generateScreenplayStream(req, { signal, onEvent: send })
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
           const resolved = timeout.isTimedOut() ? timeout.error : error;
+          if (resolved instanceof NeedSourceError) {
+            if (!signal.aborted) {
+              send({ type: "need_source", chapter_indexes: resolved.chapterIndexes, reason: resolved.message });
+            }
+            return;
+          }
           console.error("generate stream failed:", resolved instanceof Error ? resolved.message : "生成失败");
           if (timeout.isTimedOut() && !cancelled.signal.aborted && !request.signal.aborted) {
             send({ type: "error", message: timeout.error.message });
