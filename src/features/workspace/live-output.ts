@@ -19,8 +19,15 @@ type Piece = { text: string; offset: number; show: (text: string) => void };
 interface Writer {
   preview: Preview;
   pieces: Map<string, Piece>;
+  received: Map<string, string>;
   remaining: number;
   committed: boolean;
+}
+
+function resolveText(writer: Writer, key: string, value: string, append?: true): string {
+  const full = append ? (writer.received.get(key) ?? "") + value : value;
+  writer.received.set(key, full);
+  return full;
 }
 
 function applyPatch(call: Preview, patch: Exclude<ComponentPatch, { component: "activity" }>, target?: AgentTarget, doc?: ScreenplayDocument) {
@@ -146,23 +153,34 @@ export function createLiveOutput() {
     const preview = writer.preview;
     const apply = (part: Patch) => applyPatch(preview, part, target, doc);
     if (patch.component === "edit") {
-      stage(writer, patch.field, preview.edit?.text ?? "", patch.text, text => apply({ ...patch, text }));
+      const full = resolveText(writer, `edit:${patch.field}`, patch.text, patch.append);
+      const current = preview.edit?.field === patch.field ? preview.edit.text : "";
+      stage(writer, patch.field, current, full, text => apply({ component: "edit", field: patch.field, text, objectId: patch.objectId }));
     } else if (patch.component === "beat") {
-      const { scene, index, fields } = patch;
+      const { scene, index, fields, append } = patch;
       const { content, ...meta } = fields;
       const key = `${scene}:${index}`;
       for (const [field, value] of Object.entries(meta)) {
-        stage(writer, `${key}:${field}`, "", "", () => apply({ ...patch, fields: { [field]: value } }));
+        if (value === undefined) continue;
+        const resolved = typeof value === "string" ? resolveText(writer, `beat:${key}:${field}`, value, append) : value;
+        stage(writer, `${key}:${field}`, "", "", () => apply({ component: "beat", scene, index, fields: { [field]: resolved } }));
       }
-      if (content !== undefined) stage(writer, key, preview.scenes?.[scene]?.beats[index]?.content ?? "", content,
-        text => apply({ ...patch, fields: { content: text } }));
+      if (content !== undefined) {
+        const full = resolveText(writer, `beat:${key}:content`, content, append);
+        stage(writer, key, preview.scenes?.[scene]?.beats[index]?.content ?? "", full,
+          text => apply({ component: "beat", scene, index, fields: { content: text } }));
+      }
     } else {
-      const { index, fields } = patch;
+      const { index, fields, append } = patch;
       for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined) continue;
+        const resolved = typeof value === "string" ? resolveText(writer, `scene:${index}:${key}`, value, append) : value;
         if (key === "title" || key === "summary" || key === "objective") {
-          stage(writer, `${index}:${key}`, preview.scenes?.[index]?.[key] ?? "", value,
-            text => apply({ ...patch, fields: { [key]: text } }));
-        } else stage(writer, `${index}:${key}`, "", "", () => apply({ ...patch, fields: { [key]: value } }));
+          stage(writer, `${index}:${key}`, preview.scenes?.[index]?.[key] ?? "", resolved as string,
+            text => apply({ component: "scene", index, fields: { [key]: text } }));
+        } else {
+          stage(writer, `${index}:${key}`, "", "", () => apply({ component: "scene", index, fields: { [key]: resolved } }));
+        }
       }
     }
   }
@@ -182,8 +200,11 @@ export function createLiveOutput() {
     },
     push(event: Extract<AgentStreamEvent, { type: "patch" | "answer" }>) {
       if (event.type === "patch" && event.patch.component === "activity") {
-        descriptions.set(event.id, event.patch.description);
-        if (!calls.size || calls.keys().next().value === event.id) publish({ ...output, description: event.patch.description });
+        const next = event.patch.append
+          ? (descriptions.get(event.id) ?? "") + event.patch.description
+          : event.patch.description;
+        descriptions.set(event.id, next);
+        if (!calls.size || calls.keys().next().value === event.id) publish({ ...output, description: next });
         return;
       }
       const id = event.type === "answer" ? "" : event.id;
@@ -191,7 +212,7 @@ export function createLiveOutput() {
       if (!id && calls.size && !calls.has("")) return;
       let writer = calls.get(id);
       if (!writer) {
-        writer = { preview: {}, pieces: new Map(), remaining: 0, committed: false };
+        writer = { preview: {}, pieces: new Map(), received: new Map(), remaining: 0, committed: false };
         calls.set(id, writer);
       }
       if (event.type === "answer") {

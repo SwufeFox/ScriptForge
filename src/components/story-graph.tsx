@@ -90,7 +90,8 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { SelectableRowButton, StatusRegion, ToggleChip } from "./a11y-primitives";
+import { SelectableRowButton, StatusRegion } from "./a11y-primitives";
+import { ToggleChip } from "./toggle-chip";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
@@ -871,9 +872,14 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                   </Button>
                 }
               />
-              <span className="w-10 text-center font-mono text-xs text-foreground-muted">
-                {Math.round(zoom * 100)}%
-              </span>
+              <StatusRegion
+                as="span"
+                srPrefix="画布缩放 "
+                debounceMs={150}
+                className="w-10 text-center font-mono text-xs text-foreground-muted"
+              >
+                {`${Math.round(zoom * 100)}%`}
+              </StatusRegion>
               <ToolbarButton
                 aria-label="放大"
                 onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
@@ -1015,9 +1021,14 @@ const SelectedNodePositionControls = memo(function SelectedNodePositionControls(
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-foreground-muted">节点位置</span>
-          <span className="font-mono text-xs text-foreground-muted">
-            X {Math.round(pos.x)} · Y {Math.round(pos.y)}
-          </span>
+          <StatusRegion
+            as="span"
+            srPrefix="节点位置 "
+            debounceMs={150}
+            className="font-mono text-xs text-foreground-muted"
+          >
+            {`X ${Math.round(pos.x)} · Y ${Math.round(pos.y)}`}
+          </StatusRegion>
         </div>
         <Toolbar
           aria-label="微调节点位置"

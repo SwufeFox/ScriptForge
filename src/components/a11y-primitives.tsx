@@ -1,7 +1,14 @@
 "use client";
 
-import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from "react";
-import { Chip, type ChipProps } from "@appica/ui-react/chip";
+import {
+  useEffect,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ComponentPropsWithRef,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import { Button, type ButtonProps } from "@appica/ui-react/button";
 
 function hasRenderableContent(children: ReactNode): boolean {
   if (children === null || children === undefined || typeof children === "boolean") {
@@ -16,10 +23,33 @@ function hasRenderableContent(children: ReactNode): boolean {
   return true;
 }
 
+function getPrimitiveSignature(children: ReactNode): string | null {
+  if (children === null || children === undefined || typeof children === "boolean") {
+    return "";
+  }
+  if (typeof children === "string" || typeof children === "number") {
+    return String(children);
+  }
+  if (Array.isArray(children)) {
+    let acc = "";
+    for (const item of children) {
+      const part = getPrimitiveSignature(item);
+      if (part === null) return null;
+      acc += part;
+    }
+    return acc;
+  }
+  return null;
+}
+
 export interface StatusRegionProps {
   as?: "div" | "span" | "p";
   children?: ReactNode;
   className?: string;
+  /** Optional screen-reader-only prefix announced before active status content. */
+  srPrefix?: string;
+  /** Optional debounce delay in milliseconds to prevent speech-queue flooding during rapid updates. */
+  debounceMs?: number;
 }
 
 /**
@@ -32,9 +62,29 @@ export function StatusRegion({
   as = "div",
   children,
   className,
+  srPrefix,
+  debounceMs,
 }: StatusRegionProps) {
   const Component = as;
-  const active = hasRenderableContent(children);
+  const shouldDebounce = typeof debounceMs === "number" && debounceMs > 0;
+  const [debouncedChildren, setDebouncedChildren] = useState<ReactNode>(children);
+  const primitiveSignature = getPrimitiveSignature(children);
+  const effectKey = primitiveSignature ?? children;
+
+  useEffect(() => {
+    if (!shouldDebounce) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedChildren(children);
+    }, debounceMs);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectKey, shouldDebounce, debounceMs]);
+
+  const renderedChildren = shouldDebounce ? debouncedChildren : children;
+  const active = hasRenderableContent(renderedChildren);
+
   return (
     <Component
       role="status"
@@ -42,7 +92,12 @@ export function StatusRegion({
       aria-atomic="true"
       className={active ? className : "sr-only"}
     >
-      {active ? children : null}
+      {active ? (
+        <>
+          {srPrefix ? <span className="sr-only">{srPrefix}</span> : null}
+          {renderedChildren}
+        </>
+      ) : null}
     </Component>
   );
 }
@@ -73,24 +128,86 @@ export function StatusIcon({
   );
 }
 
-export interface ToggleChipProps extends Omit<ChipProps, "aria-pressed"> {
-  pressed: boolean;
+export interface StatusBadgeProps {
+  /** Full accessible status label exposed to assistive technology (and rendered visibly when `shortLabel` is omitted). */
+  label: string;
+  /** Optional compact visual text cue for tight layouts; paired with `sr-only` `label`. */
+  shortLabel?: string;
+  /** Optional decorative icon (`aria-hidden="true"`) displayed alongside the text cue. */
+  icon?: ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
+  className?: string;
+  iconClassName?: string;
 }
 
 /**
- * Toggleable wrapper around Appica UI `Chip` that requires an explicit boolean
- * `pressed` state and exposes `aria-pressed`.
+ * Compact status indicator that conveys state using non-color visual cues
+ * (bordered pill + visible text/icon) paired with accessible text so status is
+ * never communicated by color alone (WCAG 2.2 SC 1.1.1 & SC 1.4.1).
  */
-export function ToggleChip({ pressed, variant, ...props }: ToggleChipProps) {
+export function StatusBadge({
+  label,
+  shortLabel,
+  icon: Icon,
+  className,
+  iconClassName,
+}: StatusBadgeProps) {
+  const baseClass =
+    "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-primary-muted bg-primary-subtle px-1 py-0.5 font-sans text-xs font-medium leading-none text-foreground-intense";
   return (
-    <Chip
+    <span className={className ? `${baseClass} ${className}` : baseClass}>
+      {Icon ? <Icon aria-hidden="true" className={iconClassName ?? "size-3"} /> : null}
+      {shortLabel ? (
+        <>
+          <span aria-hidden="true">{shortLabel}</span>
+          <span className="sr-only">{label}</span>
+        </>
+      ) : (
+        label
+      )}
+    </span>
+  );
+}
+
+export interface ToggleButtonProps extends Omit<ButtonProps, "aria-pressed"> {
+  pressed: boolean;
+  pressedVariant?: ButtonProps["variant"];
+  unpressedVariant?: ButtonProps["variant"];
+}
+
+/**
+ * Toggleable wrapper around Appica UI `Button` that requires an explicit
+ * boolean `pressed` state, emits `aria-pressed`, and applies visible pressed
+ * styling (WCAG 2.2 SC 4.1.2).
+ */
+export function ToggleButton({
+  pressed,
+  variant,
+  pressedVariant = "soft",
+  unpressedVariant = "ghost",
+  type = "button",
+  className,
+  ...props
+}: ToggleButtonProps) {
+  const pressedClass = pressed
+    ? "ring-1 ring-border-strong text-foreground-intense"
+    : undefined;
+  return (
+    <Button
+      type={type}
       aria-pressed={pressed}
-      variant={variant ?? (pressed ? "primary" : "outline")}
+      data-pressed={pressed || undefined}
+      variant={variant ?? (pressed ? pressedVariant : unpressedVariant)}
+      className={
+        pressedClass
+          ? className
+            ? `${pressedClass} ${className}`
+            : pressedClass
+          : className
+      }
       {...props}
     />
   );
 }
-
 export interface SelectableRowButtonProps
   extends Omit<ComponentPropsWithoutRef<"button">, "type" | "aria-current" | "aria-pressed"> {
   selected: boolean;
@@ -117,6 +234,55 @@ export function SelectableRowButton({
       aria-pressed={selectionMode === "pressed" ? selected : undefined}
       className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${stateClass}${className ? ` ${className}` : ""}`}
       {...props}
+    />
+  );
+}
+
+type TrimSpaces<T extends string> = T extends ` ${infer Rest}`
+  ? TrimSpaces<Rest>
+  : T extends `${infer Rest} `
+    ? TrimSpaces<Rest>
+    : T;
+
+type NonEmptyLabel<T extends string> = TrimSpaces<T> extends "" ? never : T;
+
+export type ScrollRegionRole = "region" | "log";
+
+interface ScrollRegionBaseProps<TLabel extends string = string> {
+  label: NonEmptyLabel<TLabel>;
+  role?: ScrollRegionRole;
+}
+
+export type ScrollRegionProps<TLabel extends string = string> =
+  | (ScrollRegionBaseProps<TLabel> & { as?: "div" } & Omit<ComponentPropsWithRef<"div">, "aria-label" | "role" | "tabIndex">)
+  | (ScrollRegionBaseProps<TLabel> & { as: "blockquote" } & Omit<ComponentPropsWithRef<"blockquote">, "aria-label" | "role" | "tabIndex">);
+
+/**
+ * Keyboard-operable scrollable container that enforces `tabIndex={0}`, a valid
+ * `region` or `log` role, a required non-empty accessible name (`aria-label`),
+ * and the shared `.sf-scroll-region` `:focus-visible` indicator.
+ */
+export function ScrollRegion<TLabel extends string = string>(props: ScrollRegionProps<TLabel>) {
+  if (props.as === "blockquote") {
+    const { as: _as, label, role = "region", className, ...rest } = props;
+    return (
+      <blockquote
+        tabIndex={0}
+        role={role}
+        aria-label={label}
+        className={className ? `sf-scroll-region ${className}` : "sf-scroll-region"}
+        {...rest}
+      />
+    );
+  }
+  const { as: _as, label, role = "region", className, ...rest } = props;
+  return (
+    <div
+      tabIndex={0}
+      role={role}
+      aria-label={label}
+      className={className ? `sf-scroll-region ${className}` : "sf-scroll-region"}
+      {...rest}
     />
   );
 }

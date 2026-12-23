@@ -133,6 +133,38 @@ export function parseChapterList(raw: string): number[] {
     .filter((value) => Number.isInteger(value) && value > 0);
 }
 
+export type ChapterListValidationResult =
+  | { ok: true; chapters: number[] }
+  | { ok: false; error: string };
+
+const CHAPTER_LIST_ERROR = "请输入正整数章节号，用逗号或空格分隔（如 1, 2）";
+
+export function validateChapterList(raw: string): ChapterListValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, chapters: [] };
+  }
+
+  const tokens = trimmed.split(/[,，\s]+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return { ok: false, error: CHAPTER_LIST_ERROR };
+  }
+
+  const chapters: number[] = [];
+  for (const token of tokens) {
+    if (!/^[1-9]\d*$/.test(token)) {
+      return { ok: false, error: CHAPTER_LIST_ERROR };
+    }
+    const parsed = Number.parseInt(token, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      return { ok: false, error: CHAPTER_LIST_ERROR };
+    }
+    chapters.push(parsed);
+  }
+
+  return { ok: true, chapters };
+}
+
 export function propertyText(value: JsonValue): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value) && value.every((item) => typeof item === "string")) {

@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@appica/ui-react/dialog";
-import { Field, FieldLabel } from "@appica/ui-react/field";
+import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { getErrorMessage } from "../lib/format";
 import { signInWithToken, signOutSession } from "../lib/http";
@@ -89,7 +89,7 @@ export function AuthDialog({
               </p>
             )}
             {!authenticated && configured && (
-              <Field>
+              <Field invalid={Boolean(error)}>
                 <FieldLabel>访问口令</FieldLabel>
                 <Input
                   autoComplete="current-password"
@@ -104,10 +104,11 @@ export function AuthDialog({
                     if (error) setError("");
                   }}
                 />
+                <FieldError match={Boolean(error)}>{error}</FieldError>
               </Field>
             )}
-            {error && (
-              <p className="text-sm text-error" role="alert">
+            {error && (authenticated || !configured) && (
+              <p className="text-sm text-error-emphasis" role="alert">
                 {error}
               </p>
             )}
