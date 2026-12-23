@@ -15,6 +15,7 @@ import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { parseManuscript } from "../lib/manuscript";
+import { createDraftController, DRAFT_DEBOUNCE_MS } from "../lib/use-debounced-draft";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { DirectionContext, SelectionAction } from "./direct-edit";
@@ -28,7 +29,7 @@ const AuthDialog = dynamic(() => import("./auth-dialog").then(m => m.AuthDialog)
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
-const RAW_TEXT_DEBOUNCE_MS = 250;
+const RAW_TEXT_DEBOUNCE_MS = DRAFT_DEBOUNCE_MS;
 const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
   draft: blankWorkspaceFormValues, document: null, original: null, rawEdit: null,
@@ -71,6 +72,7 @@ export function Workspace() {
       if (mountedRef.current) setSaved(status);
     },
   }));
+  const [scriptDrafts] = useState(() => createDraftController());
   const dataRef = useRef<Snapshot>(data);
   const textErrorRef = useRef(textError);
   const pendingTextRef = useRef<string | null>(null);
@@ -100,6 +102,7 @@ export function Workspace() {
   }, []);
 
   const flushPendingText = useCallback(() => {
+    scriptDrafts.flushAll();
     if (textTimerRef.current !== null) {
       window.clearTimeout(textTimerRef.current);
       textTimerRef.current = null;
@@ -138,7 +141,7 @@ export function Workspace() {
       setTextError(message);
       return { snapshot: next, textError: message };
     }
-  }, []);
+  }, [scriptDrafts]);
 
   useEffect(() => () => {
     if (textTimerRef.current !== null) {
@@ -273,6 +276,7 @@ export function Workspace() {
   }, [live, flushPendingText]);
 
   const replace = useCallback((next: Snapshot) => {
+    scriptDrafts.cancelAll();
     cancelPendingText();
     textErrorRef.current = "";
     dataRef.current = next;
@@ -288,7 +292,7 @@ export function Workspace() {
     live.follow(false);
     setDialog(null);
     setConfirm(null);
-  }, [live, cancelPendingText]);
+  }, [live, cancelPendingText, scriptDrafts]);
 
   const loadFile = useCallback(async (file: File) => {
     try {
@@ -350,7 +354,10 @@ export function Workspace() {
 
   const edit = useCallback((title: string, patch: Partial<Snapshot>) => {
     const time = Date.now();
-    setData(prev => recordChange(prev, { ...prev, ...patch, undo: null }, { author: "user", title, time }));
+    const current = dataRef.current;
+    const next = recordChange(current, { ...current, ...patch, undo: null }, { author: "user", title, time });
+    dataRef.current = next;
+    setData(next);
   }, []);
 
   function changeDraft(next: WorkspaceFormValues) {
@@ -429,6 +436,7 @@ export function Workspace() {
   const undo = useCallback(() => {
     const before = data.undo;
     if (!before || running) return;
+    scriptDrafts.cancelAll();
     cancelPendingText();
     const { document, original, rawEdit, turn } = before;
     setPin(undefined);
@@ -440,7 +448,7 @@ export function Workspace() {
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     });
     setHistoryOpen(false);
-  }, [data.undo, running, cancelPendingText, view, edit, draft, scene, conversation]);
+  }, [data.undo, running, cancelPendingText, scriptDrafts, view, edit, draft, scene, conversation]);
 
   const updateText = useCallback((value: string) => {
     setPin(undefined);
@@ -495,12 +503,13 @@ export function Workspace() {
   );
   const handleReset = useCallback(() => {
     if (original) setConfirm({ label: "恢复初稿", run: () => {
+      scriptDrafts.cancelAll();
       cancelPendingText();
       textErrorRef.current = "";
       edit("恢复初稿", { draft: draftFromScript(original, draft.rawText), document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
       setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
     } });
-  }, [original, cancelPendingText, edit, draft.rawText]);
+  }, [original, cancelPendingText, scriptDrafts, edit, draft.rawText]);
   const handleSettings = useCallback(() => setDialog("settings"), []);
   const handleSource = useCallback(() => setDialog("source"), []);
   const handleChapterIndex = useCallback((nextChapter: number) => {
@@ -513,10 +522,11 @@ export function Workspace() {
     setGraph(next);
   }, []);
   const handleSelectScene = useCallback((nextScene: string | null) => {
+    scriptDrafts.flushAll();
     live.follow(false);
     setPin(undefined);
     setData(prev => ({ ...prev, scene: nextScene }));
-  }, [live]);
+  }, [live, scriptDrafts]);
   const handleTextBlur = useCallback(() => {
     flushPendingText();
   }, [flushPendingText]);
@@ -559,7 +569,7 @@ export function Workspace() {
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
           onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
-          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing} touched={touched} onChange={changeScript} />}
+          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
