@@ -11,26 +11,43 @@ function streamInChunks(name, payload, chunkSize, id = "call_1") {
   return { events, stream };
 }
 
-function replayScenes(events) {
-  const scenes = [];
-  let description = "";
-  for (const event of events) {
-    if (event.type !== "patch") continue;
-    if (event.patch.component === "activity") {
-      description = event.patch.description;
-    } else if (event.patch.component === "scene") {
-      const target = (scenes[event.patch.index] ??= { fields: {}, beats: [] });
-      Object.assign(target.fields, event.patch.fields);
-    } else if (event.patch.component === "beat") {
-      const target = (scenes[event.patch.scene] ??= { fields: {}, beats: [] });
-      const beat = (target.beats[event.patch.index] ??= {});
-      Object.assign(beat, event.patch.fields);
+function applyFields(target, fields, append) {
+  for (const [key, value] of Object.entries(fields)) {
+    if (append && typeof value === "string") {
+      target[key] = (typeof target[key] === "string" ? target[key] : "") + value;
+    } else {
+      target[key] = value;
     }
   }
-  return { description, scenes };
 }
 
-test("write_scenes streams scene and beat patches identically in 1-char and 4-char chunks", () => {
+function replayEvents(events) {
+  const scenes = [];
+  let description = "";
+  let edit;
+  const editHistory = [];
+  for (const event of events) {
+    if (event.type !== "patch") continue;
+    const { patch } = event;
+    if (patch.component === "activity") {
+      description = patch.append ? description + patch.description : patch.description;
+    } else if (patch.component === "scene") {
+      const target = (scenes[patch.index] ??= { fields: {}, beats: [] });
+      applyFields(target.fields, patch.fields, patch.append);
+    } else if (patch.component === "beat") {
+      const target = (scenes[patch.scene] ??= { fields: {}, beats: [] });
+      const beat = (target.beats[patch.index] ??= {});
+      applyFields(beat, patch.fields, patch.append);
+    } else if (patch.component === "edit") {
+      const text = patch.append && edit?.field === patch.field ? edit.text + patch.text : patch.text;
+      edit = { component: "edit", field: patch.field, text, objectId: patch.objectId };
+      editHistory.push(edit);
+    }
+  }
+  return { description, scenes, edit, editHistory };
+}
+
+test("write_scenes streams scene and beat patches identically in 1-char, 4-char, and 8-char chunks", () => {
   const payload = JSON.stringify({
     desc: "撰写雾港第一场",
     scenes: [
@@ -87,10 +104,11 @@ test("write_scenes streams scene and beat patches identically in 1-char and 4-ch
     ],
   };
 
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("write_scenes", payload, chunkSize);
-    assert.deepStrictEqual(replayScenes(events), expectedFinal);
-    assert.ok(events.length > 20, `expected progressive events for chunkSize=${chunkSize}`);
+    const replayed = replayEvents(events);
+    assert.deepStrictEqual({ description: replayed.description, scenes: replayed.scenes }, expectedFinal);
+    assert.ok(events.length > 10, `expected progressive events for chunkSize=${chunkSize}`);
   }
 });
 
@@ -102,9 +120,9 @@ test("upsert_scene streams beats as scene patches and title/summary as edit patc
     summary: "新摘要",
     beats: [{ type: "action", content: "推门而入" }],
   });
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("upsert_scene", withBeats, chunkSize);
-    const replayed = replayScenes(events);
+    const replayed = replayEvents(events);
     assert.equal(replayed.description, "更新场景");
     assert.deepStrictEqual(replayed.scenes, [
       {
@@ -115,24 +133,27 @@ test("upsert_scene streams beats as scene patches and title/summary as edit patc
   }
 
   const titleOnly = JSON.stringify({ desc: "改标题", id: "sc_2", title: "仅改标题" });
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("upsert_scene", titleOnly, chunkSize);
-    const edits = events.filter((e) => e.type === "patch" && e.patch.component === "edit");
-    assert.deepStrictEqual(edits.at(-1), {
-      type: "patch",
-      id: "call_1",
-      patch: { component: "edit", field: "title", text: "仅改标题", objectId: "sc_2" },
+    const replayed = replayEvents(events);
+    assert.equal(replayed.description, "改标题");
+    assert.deepStrictEqual(replayed.edit, {
+      component: "edit",
+      field: "title",
+      text: "仅改标题",
+      objectId: "sc_2",
     });
   }
 
   const summaryOnly = JSON.stringify({ id: "sc_3", objective: "确认潮汐" });
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("upsert_scene", summaryOnly, chunkSize);
-    const edits = events.filter((e) => e.type === "patch" && e.patch.component === "edit");
-    assert.deepStrictEqual(edits.at(-1), {
-      type: "patch",
-      id: "call_1",
-      patch: { component: "edit", field: "summary", text: "确认潮汐", objectId: "sc_3" },
+    const replayed = replayEvents(events);
+    assert.deepStrictEqual(replayed.edit, {
+      component: "edit",
+      field: "summary",
+      text: "确认潮汐",
+      objectId: "sc_3",
     });
   }
 });
@@ -142,12 +163,11 @@ test("set_chapters streams latest chapter title across array entries", () => {
     desc: "整理目录",
     chapters: [{ title: "第一章 雾港" }, { title: "第二章 钟声" }],
   });
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("set_chapters", payload, chunkSize);
-    const chapterTexts = events
-      .filter((e) => e.type === "patch" && e.patch.component === "edit")
-      .map((e) => e.patch.text);
-    assert.ok(chapterTexts.includes("第一章 雾港"));
+    const replayed = replayEvents(events);
+    const chapterTexts = replayed.editHistory.map((e) => e.text);
+    if (chunkSize <= 4) assert.ok(chapterTexts.includes("第一章 雾港"));
     assert.equal(chapterTexts.at(-1), "第二章 钟声");
   }
 });
@@ -165,13 +185,14 @@ test("set_property handles string, number, boolean, null, mark_unknown, and dele
 
   for (const [body, expectedText] of cases) {
     const payload = JSON.stringify(body);
-    for (const chunkSize of [1, 4]) {
+    for (const chunkSize of [1, 4, 8]) {
       const { events } = streamInChunks("set_property", payload, chunkSize);
-      const last = events.at(-1);
-      assert.deepStrictEqual(last, {
-        type: "patch",
-        id: "call_1",
-        patch: { component: "edit", field: "property", text: expectedText, objectId: "e1" },
+      const replayed = replayEvents(events);
+      assert.deepStrictEqual(replayed.edit, {
+        component: "edit",
+        field: "property",
+        text: expectedText,
+        objectId: "e1",
       });
     }
   }
@@ -181,19 +202,15 @@ test("replace_selection handles leading whitespace, split escapes, and surrogate
   const payload = '  \n\t{"desc":"替换选区","text":"中文\\u4e2d\\u6587\\n\\"quote\\"\\\\slash\\t\\uD83D\\uDE00"}';
   const expected = '中文中文\n"quote"\\slash\t😀';
 
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("replace_selection", payload, chunkSize);
-    const activity = events.filter((e) => e.type === "patch" && e.patch.component === "activity");
-    const edits = events.filter((e) => e.type === "patch" && e.patch.component === "edit");
-    assert.deepStrictEqual(activity.at(-1), {
-      type: "patch",
-      id: "call_1",
-      patch: { component: "activity", description: "替换选区" },
-    });
-    assert.deepStrictEqual(edits.at(-1), {
-      type: "patch",
-      id: "call_1",
-      patch: { component: "edit", field: "selection", text: expected, objectId: undefined },
+    const replayed = replayEvents(events);
+    assert.equal(replayed.description, "替换选区");
+    assert.deepStrictEqual(replayed.edit, {
+      component: "edit",
+      field: "selection",
+      text: expected,
+      objectId: undefined,
     });
   }
 });
@@ -204,16 +221,12 @@ test("lookup suppresses scene and edit patches while still emitting activity des
     lookup: { query: "雾港" },
     scenes: [{ title: "不应发出" }],
   });
-  for (const chunkSize of [1, 4]) {
+  for (const chunkSize of [1, 4, 8]) {
     const { events } = streamInChunks("write_scenes", payload, chunkSize);
     assert.ok(events.length > 0);
     assert.ok(events.every((e) => e.type === "patch" && e.patch.component === "activity"));
-    const last = events.at(-1);
-    assert.deepStrictEqual(last, {
-      type: "patch",
-      id: "call_1",
-      patch: { component: "activity", description: "检索设定" },
-    });
+    const replayed = replayEvents(events);
+    assert.equal(replayed.description, "检索设定");
   }
 });
 
@@ -231,7 +244,7 @@ test("malformed and non-object JSON halt silently without throwing", () => {
   ];
 
   for (const payload of malformedPayloads) {
-    for (const chunkSize of [1, 4]) {
+    for (const chunkSize of [1, 4, 8]) {
       assert.doesNotThrow(() => {
         streamInChunks("replace_selection", payload, chunkSize);
       });
@@ -262,4 +275,71 @@ test("discard emits tool_discard only after non-empty delta arrived", () => {
   nonEmptyStream.push(" ");
   nonEmptyStream.discard();
   assert.deepStrictEqual(nonEmptyEvents, [{ type: "tool_discard", id: "call_nonempty" }]);
+});
+
+test("regression: growing strings emit incremental append deltas without re-emitting full prefixes", () => {
+  const longText = "雾港灯塔夜色潮水退去脚步声回荡在石板路上。".repeat(20);
+  const payload = JSON.stringify({ desc: "长文本替换测试描述", text: longText });
+  const { events } = streamInChunks("replace_selection", payload, 4);
+
+  const activityPatches = events.filter((e) => e.type === "patch" && e.patch.component === "activity").map((e) => e.patch);
+  assert.ok(activityPatches.length > 2);
+  assert.equal(activityPatches[0].append, undefined);
+  for (const patch of activityPatches.slice(1)) {
+    assert.equal(patch.append, true);
+    assert.ok(patch.description.length <= 4, `expected delta suffix, got length ${patch.description.length}`);
+  }
+
+  const editPatches = events.filter((e) => e.type === "patch" && e.patch.component === "edit").map((e) => e.patch);
+  assert.ok(editPatches.length > 50);
+  assert.equal(editPatches[0].append, undefined);
+  const totalEmittedChars = editPatches.reduce((sum, p) => sum + p.text.length, 0);
+  assert.equal(totalEmittedChars, longText.length, "total emitted edit characters must equal final string length (no prefix re-emission)");
+  for (const patch of editPatches.slice(1)) {
+    assert.equal(patch.append, true);
+    assert.ok(patch.text.length <= 4, `expected delta suffix <= 4 chars, got ${patch.text.length}`);
+  }
+
+  // Same check for write_scenes beat content
+  const scenePayload = JSON.stringify({
+    scenes: [{ title: "第一场雾港码头夜色", beats: [{ type: "action", content: longText }] }],
+  });
+  const sceneStream = streamInChunks("write_scenes", scenePayload, 4);
+  const beatContentPatches = sceneStream.events
+    .filter((e) => e.type === "patch" && e.patch.component === "beat" && typeof e.patch.fields.content === "string")
+    .map((e) => e.patch);
+  assert.ok(beatContentPatches.length > 50);
+  const totalBeatChars = beatContentPatches.reduce((sum, p) => sum + p.fields.content.length, 0);
+  assert.equal(totalBeatChars, longText.length, "total emitted beat content characters must equal final string length");
+  assert.equal(replayEvents(sceneStream.events).scenes[0].beats[0].content, longText);
+});
+
+test("mixed field transitions keep append valid for new fields and omit append on non-prefix replacements", () => {
+  // Single chunk closes a growing title and opens summary on the same scene object.
+  const events = [];
+  const stream = componentStream("call_mix", "write_scenes", (e) => events.push(e));
+  stream.push('{"scenes":[{"title":"雾');
+  stream.push('港","summary":"潮水');
+  stream.push('退去"}]}');
+
+  const scenePatches = events.filter((e) => e.type === "patch" && e.patch.component === "scene").map((e) => e.patch);
+  assert.deepStrictEqual(scenePatches, [
+    { component: "scene", index: 0, fields: { title: "雾" } },
+    { component: "scene", index: 0, fields: { title: "港", summary: "潮水" }, append: true },
+    { component: "scene", index: 0, fields: { summary: "退去" }, append: true },
+  ]);
+  assert.deepStrictEqual(replayEvents(events).scenes, [
+    { fields: { title: "雾港", summary: "潮水退去" }, beats: [] },
+  ]);
+
+  // Non-prefix replacement in set_chapters omits append when moving to next chapter.
+  const chapterEvents = [];
+  const chapterStream = componentStream("call_ch", "set_chapters", (e) => chapterEvents.push(e));
+  chapterStream.push('{"chapters":[{"title":"第一章"},{"title":"第二章');
+  chapterStream.push(' 钟声"}]}');
+  const chapterPatches = chapterEvents.filter((e) => e.type === "patch" && e.patch.component === "edit").map((e) => e.patch);
+  assert.equal(chapterPatches[0].append, undefined);
+  assert.equal(chapterPatches[0].text, "第二章");
+  assert.equal(chapterPatches[1].append, true);
+  assert.equal(chapterPatches[1].text, " 钟声");
 });

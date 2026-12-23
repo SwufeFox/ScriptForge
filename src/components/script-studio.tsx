@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
-import { Field, FieldLabel } from "@appica/ui-react/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { ScrollArea } from "@appica/ui-react/scroll-area";
 import {
@@ -31,7 +31,7 @@ import {
   createEntityPreviewIndex,
   getEntityLabel,
   nextId,
-  parseChapterList,
+  validateChapterList,
 } from "../lib/screenplay-helpers";
 import type { TouchedTarget } from "../types/api";
 import type {
@@ -204,6 +204,15 @@ export function ScriptStudio({
     screenplay.scenes[0] ??
     null;
 
+  const savedChaptersText = currentScene ? currentScene.source_chapters.join(", ") : "";
+  const [chapterDraft, setChapterDraft] = useState(savedChaptersText);
+  const [chapterError, setChapterError] = useState("");
+
+  useEffect(() => {
+    setChapterDraft(savedChaptersText);
+    setChapterError("");
+  }, [currentScene?.id, savedChaptersText]);
+
   const entityOptions = screenplay.entities;
   const entityIndex = useMemo(
     () => createEntityPreviewIndex(screenplay.entities),
@@ -233,6 +242,26 @@ export function ScriptStudio({
       ...screenplay,
       scenes: screenplay.scenes.map((scene) => (scene.id === sceneId ? updater(scene) : scene)),
     });
+  }
+
+  function commitChapters(raw: string) {
+    if (!currentScene) return;
+    const result = validateChapterList(raw);
+    if (!result.ok) {
+      setChapterError(result.error);
+      return;
+    }
+    setChapterError("");
+    setChapterDraft(result.chapters.join(", "));
+    if (result.chapters.join(",") === currentScene.source_chapters.join(",")) return;
+    updateScene(currentScene.id, (scene) => ({
+      ...scene,
+      source_chapters: result.chapters,
+      evidence:
+        scene.evidence && !result.chapters.includes(scene.evidence.chapter_index)
+          ? null
+          : scene.evidence,
+    }));
   }
 
   function addScene() {
@@ -743,22 +772,31 @@ export function ScriptStudio({
                       value={currentScene.title}
                     />
                   </Field>
-                  <Field>
+                  <Field invalid={Boolean(chapterError)}>
                     <FieldLabel>来源章节</FieldLabel>
                     <Input
                       inputSize="sm"
-                      key={currentScene.source_chapters.join(",")}
-                      onBlur={event => {
-                        const indexes = parseChapterList(event.target.value);
-                        if (indexes.join(",") === currentScene.source_chapters.join(",")) return;
-                        updateScene(currentScene.id, scene => ({
-                          ...scene, source_chapters: indexes,
-                          evidence: scene.evidence && !indexes.includes(scene.evidence.chapter_index) ? null : scene.evidence,
-                        }));
+                      onBlur={(event) => commitChapters(event.target.value)}
+                      onChange={(event) => {
+                        setChapterDraft(event.target.value);
+                        if (chapterError) setChapterError("");
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commitChapters(event.currentTarget.value);
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setChapterDraft(savedChaptersText);
+                          setChapterError("");
+                        }
                       }}
                       placeholder="1, 2"
-                      defaultValue={currentScene.source_chapters.join(", ")}
+                      value={chapterDraft}
                     />
+                    <FieldDescription className="text-xs">逗号分隔正整数，如 1, 2</FieldDescription>
+                    <FieldError match={Boolean(chapterError)}>{chapterError}</FieldError>
                   </Field>
                 </div>
 

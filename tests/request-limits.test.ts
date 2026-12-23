@@ -672,4 +672,173 @@ describe("Request bounds, draftChapters caps, shared fuel budget, and timeout", 
       },
     );
   });
+
+  it("parses MAX_DRAFT_CONCURRENCY with default 4, ignores invalid values, and clamps to maxDraftBlocks", async () => {
+    await withEnv({ MAX_DRAFT_CONCURRENCY: undefined, MAX_DRAFT_BLOCKS: undefined }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 4);
+    });
+
+    await withEnv({ MAX_DRAFT_CONCURRENCY: "2", MAX_DRAFT_BLOCKS: "20" }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 2);
+    });
+
+    await withEnv({ MAX_DRAFT_CONCURRENCY: "6", MAX_DRAFT_BLOCKS: "20" }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 6);
+    });
+
+    await withEnv({ MAX_DRAFT_CONCURRENCY: "3.9", MAX_DRAFT_BLOCKS: "20" }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 3);
+    });
+
+    for (const invalid of ["", "0", "-3", "abc", "NaN", "Infinity"]) {
+      await withEnv({ MAX_DRAFT_CONCURRENCY: invalid, MAX_DRAFT_BLOCKS: "20" }, () => {
+        assert.equal(
+          getRequestLimits().maxDraftConcurrency,
+          4,
+          `expected invalid MAX_DRAFT_CONCURRENCY=${JSON.stringify(invalid)} to fall back to 4`,
+        );
+      });
+    }
+
+    await withEnv({ MAX_DRAFT_CONCURRENCY: "12", MAX_DRAFT_BLOCKS: "5" }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 5);
+    });
+
+    await withEnv({ MAX_DRAFT_CONCURRENCY: undefined, MAX_DRAFT_BLOCKS: "2" }, () => {
+      assert.equal(getRequestLimits().maxDraftConcurrency, 2);
+    });
+  });
+
+  it("runs up to 4 draftChapters blocks concurrently by default and honors MAX_DRAFT_CONCURRENCY overrides", async () => {
+    const runWithConcurrency = async (
+      blockCount: number,
+      concurrencyEnv: string | undefined,
+      delayMs = 80,
+    ) => {
+      let inFlight = 0;
+      let peakInFlight = 0;
+      currentHandler = (req, body, res) => {
+        inFlight++;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        const indexes = extractChapterIndexesFromInput(body);
+        const timer = setTimeout(() => {
+          inFlight--;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(responsesJsonPayload(makeSceneResponse(indexes.length ? indexes : [1]))));
+        }, delayMs);
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            clearTimeout(timer);
+            inFlight--;
+          }
+        });
+      };
+
+      const chapters = Array.from({ length: blockCount }, (_, i) =>
+        makeChapter(i + 1, `第${i + 1}章正文内容。`.repeat(12)),
+      );
+      const project = { entities: [], relations: [], scenes: [] };
+      const req = makeBaseRequest({
+        source: { title: "并发度测试", author: "作者", chapters },
+      });
+
+      await withEnv(
+        {
+          OPENAI_BASE_URL: baseURL,
+          OPENAI_MODEL: "mock-model",
+          OPENAI_API_KEY: "test-key",
+          AGENT_FUEL: "100",
+          AGENT_CONTEXT_WINDOW: "300", // block size = 100 chars -> 1 chapter per block
+          MAX_DRAFT_PENDING_CHAPTERS: "20",
+          MAX_DRAFT_BLOCKS: "20",
+          MAX_DRAFT_CONCURRENCY: concurrencyEnv,
+          REQUEST_TIMEOUT_MS: "10000",
+        },
+        async () => {
+          await draftChapters(req, project, [], {});
+        },
+      );
+
+      assert.equal(project.scenes.length, blockCount);
+      return peakInFlight;
+    };
+
+    // Default concurrency = 4 (regression guard against hardcoded cap of 2)
+    const defaultPeak = await runWithConcurrency(6, undefined);
+    assert.equal(defaultPeak, 4);
+
+    // Lower override = 2
+    const loweredPeak = await runWithConcurrency(6, "2");
+    assert.equal(loweredPeak, 2);
+
+    // Higher override = 6
+    const raisedPeak = await runWithConcurrency(6, "6");
+    assert.equal(raisedPeak, 6);
+
+    // Never spawns more workers than queue.length
+    const smallQueuePeak = await runWithConcurrency(2, undefined);
+    assert.equal(smallQueuePeak, 2);
+  });
+
+  it("keeps project.scenes sorted by source_chapters[0] when parallel blocks finish out of order", async () => {
+    const delaysByChapter: Record<number, number> = {
+      1: 140,
+      2: 100,
+      3: 60,
+      4: 20,
+    };
+    const completionOrder: number[] = [];
+
+    currentHandler = (req, body, res) => {
+      const indexes = extractChapterIndexesFromInput(body);
+      const chapterIndex = indexes[0] ?? 1;
+      const delayMs = delaysByChapter[chapterIndex] ?? 20;
+      const timer = setTimeout(() => {
+        completionOrder.push(chapterIndex);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(responsesJsonPayload(makeSceneResponse([chapterIndex]))));
+      }, delayMs);
+      res.on("close", () => {
+        if (!res.writableEnded) clearTimeout(timer);
+      });
+    };
+
+    const chapters = [1, 2, 3, 4].map((idx) => makeChapter(idx, `第${idx}章乱序完成测试。`.repeat(10)));
+    const project: { entities: unknown[]; relations: unknown[]; scenes: { source_chapters: number[] }[] } = {
+      entities: [],
+      relations: [],
+      scenes: [],
+    };
+    const req = makeBaseRequest({
+      source: { title: "乱序完成测试", author: "作者", chapters },
+    });
+
+    await withEnv(
+      {
+        OPENAI_BASE_URL: baseURL,
+        OPENAI_MODEL: "mock-model",
+        OPENAI_API_KEY: "test-key",
+        AGENT_FUEL: "100",
+        AGENT_CONTEXT_WINDOW: "300", // block size = 100 chars -> 1 chapter per block
+        MAX_DRAFT_PENDING_CHAPTERS: "20",
+        MAX_DRAFT_BLOCKS: "20",
+        MAX_DRAFT_CONCURRENCY: undefined,
+        REQUEST_TIMEOUT_MS: "10000",
+      },
+      async () => {
+        await draftChapters(
+          req,
+          project as Parameters<typeof draftChapters>[1],
+          [],
+          {},
+        );
+      },
+    );
+
+    assert.deepEqual(completionOrder, [4, 3, 2, 1]);
+    assert.deepEqual(
+      project.scenes.map((scene) => scene.source_chapters[0]),
+      [1, 2, 3, 4],
+    );
+  });
 });

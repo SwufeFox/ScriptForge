@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { BorderBeam } from "@appica/ui-react/border-beam";
 import { Button } from "@appica/ui-react/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
@@ -10,13 +10,13 @@ import { Loader } from "@appica/ui-react/loader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
 import { Textarea } from "@appica/ui-react/textarea";
 import { ArrowBackUp, ArrowRight, ArrowUp, ChevronRight, FileDiff, PlayerStopFilled, Quote, X } from "@appica/icons-react";
-import { StatusRegion } from "./a11y-primitives";
+import { ScrollRegion, StatusRegion } from "./a11y-primitives";
 import type { AgentTarget, Revision } from "../types/api";
 import type { ConversationTurn } from "../features/workspace/storage";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentRequest } from "../features/workspace/agent";
 import type { LiveOutput } from "../features/workspace/live-output";
-import { historyMatch } from "../lib/history";
+import { formatHistoryTime, historyMatch } from "../lib/history";
 
 interface AgentPanelProps {
   conversation: ConversationTurn[];
@@ -52,13 +52,13 @@ function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "statu
     if (output.current && follow.current) output.current.scrollTop = output.current.scrollHeight;
   }, [line]);
   return <div className="activity-strip">
-    {line ? <div className="live-text" ref={output} aria-label={answer ? "助手正在回答" : "修改预览"} onScroll={event => {
+    {line ? <ScrollRegion className="live-text" ref={output} label={answer ? "助手正在回答" : "修改预览"} onScroll={event => {
       const el = event.currentTarget;
       follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
     }}>
       {!answer && edit?.label && <span className="mb-1 block truncate text-xs text-foreground-muted">{edit.label}</span>}
       <p>{line}</p>
-    </div> : !scene && <div className="activity-window" aria-hidden="true">
+    </ScrollRegion> : !scene && <div className="activity-window" aria-hidden="true">
       <div className="activity-scroll">
         {stream.slice(-4).map(({ id, text }) => <div key={id}>{text}</div>)}
       </div>
@@ -75,7 +75,15 @@ function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "statu
 function Timestamp({ time }: { time?: number }) {
   if (!time) return null;
   const date = new Date(time);
-  return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{date.toLocaleString("zh-CN", { hour12: false })}</time>;
+  return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{formatHistoryTime(date)}</time>;
+}
+
+function RunningTurnOutput({ live, status, onUpdate }: { live: LiveOutput; status: string; onUpdate: () => void }) {
+  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  useEffect(() => {
+    onUpdate();
+  }, [answer, description, edit, onUpdate]);
+  return <p>{answer || edit?.text || description || status}</p>;
 }
 
 function Changes({ revision, searching }: { revision: Revision; searching: boolean }) {
@@ -97,18 +105,29 @@ interface HistoryProps extends AgentPanelProps {
 }
 
 function History({ conversation, revisions, doc, live, status, setOpen, historyPanelId, historyRef, onDismiss, onReedit, undoTurn, undo, inspect }: HistoryProps) {
-  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
   const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
   const [query, setQuery] = useState("");
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const search = query.trim().toLowerCase();
-  const turns = conversation.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
-  const edits = revisions.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
-  const scenes = new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined);
-  useEffect(() => {
+  const turns = useMemo(
+    () => conversation.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []),
+    [conversation, search],
+  );
+  const edits = useMemo(
+    () => revisions.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []),
+    [revisions, search],
+  );
+  const scenes = useMemo(
+    () => new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined),
+    [tab, doc?.scenes],
+  );
+  const scrollToBottom = useCallback(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [tab, search, conversation, revisions, answer, description, edit]);
+  }, []);
+  useEffect(() => {
+    scrollToBottom();
+  }, [tab, search, conversation, revisions, scrollToBottom]);
   return <section ref={historyRef} id={historyPanelId} role="dialog" aria-modal="false" aria-label="历史对话与改动" tabIndex={-1} className="agent-history sf-animate-in">
     <Tabs className="flex min-h-0 flex-1 flex-col gap-0" size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
       <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
@@ -117,13 +136,13 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
         <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={onDismiss}><X /></Button>
       </div>
       <TabsContent value="conversation" className="flex min-h-0 flex-1 flex-col">
-        <div className="agent-log flex-1" ref={tab === "conversation" ? log : undefined} role="log" aria-label="对话记录" onScroll={event => {
+        <ScrollRegion className="agent-log flex-1" ref={tab === "conversation" ? log : undefined} role="log" label="对话记录" onScroll={event => {
           const el = event.currentTarget;
           follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
         }}>
           <StatusRegion as="p" className="m-auto text-foreground-muted">{!turns.length ? (search ? "没有匹配的记录" : "还没有对话") : null}</StatusRegion>
           {turns.map(({ item: turn, i }) => <section className="exchange" key={i}>
-            <div className="agent-request"><span>{turn.scope}{turn.time && <> · <Timestamp time={turn.time} /></>}</span>{turn.excerpt && <blockquote>{turn.excerpt}</blockquote>}<p>{turn.request}</p></div>
+            <div className="agent-request"><span>{turn.scope}{turn.time && <> · <Timestamp time={turn.time} /></>}</span>{turn.excerpt && <ScrollRegion as="blockquote" label="引用原文">{turn.excerpt}</ScrollRegion>}<p>{turn.request}</p></div>
             {turn.actions.length > 0 && <Collapsible className="agent-steps" defaultOpen={!!search} key={String(!!search)}>
               <CollapsibleTrigger><ChevronRight className="size-3.5 shrink-0 transition-transform motion-reduce:transition-none" />{turn.actions.length} 项操作</CollapsibleTrigger>
               <CollapsibleContent><ol>{turn.actions.map((action, index) => <li key={index} data-failed={!action.ok || undefined}>
@@ -132,7 +151,7 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
               </li>)}</ol></CollapsibleContent>
             </Collapsible>}
             {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
-            {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
+            {turn.state === "running" && <RunningTurnOutput live={live} status={status} onUpdate={scrollToBottom} />}
             {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
             {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
             {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">
@@ -145,10 +164,10 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
             {!status && i === undoTurn && <Button className="self-start" size="sm" variant="ghost" onClick={undo}><ArrowBackUp />撤回本次改动</Button>}
             {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => onReedit(turn.request)}>重新编辑</Button>}
           </section>)}
-        </div>
+        </ScrollRegion>
       </TabsContent>
       <TabsContent value="changes" className="flex min-h-0 flex-1 flex-col">
-        <div className="agent-log flex-1" ref={tab === "changes" ? log : undefined} role="log" aria-label="修改记录" onScroll={event => {
+        <ScrollRegion className="agent-log flex-1" ref={tab === "changes" ? log : undefined} role="log" label="修改记录" onScroll={event => {
           const el = event.currentTarget;
           follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
         }}>
@@ -157,7 +176,7 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
             <div className="flex items-baseline gap-2"><strong className="text-foreground-intense">{item.author === "user" ? "我" : "助手"}</strong><Timestamp time={item.time} /></div>
             <p>{item.title}</p><Changes revision={item} searching={!!search} />
           </section>)}
-        </div>
+        </ScrollRegion>
       </TabsContent>
     </Tabs>
   </section>;
@@ -239,7 +258,7 @@ export function AgentPanel(props: AgentPanelProps) {
         <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
         <Button className="ms-auto" aria-label="取消引用" type="button" size="icon-sm" variant="ghost" onClick={unpin}><X /></Button>
       </div>}
-      {pinned?.excerpt && !running && <blockquote className="agent-excerpt">{pinned.excerpt}</blockquote>}
+      {pinned?.excerpt && !running && <ScrollRegion as="blockquote" className="agent-excerpt" label="已引用原文">{pinned.excerpt}</ScrollRegion>}
       <GradientGlow reveal={running} blur="md" from="var(--chart-1)" via="var(--chart-4)" to="var(--print)" className="composer-glow rounded-2xl">
         <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
           <form className="agent-composer" onSubmit={event => {

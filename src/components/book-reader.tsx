@@ -7,7 +7,7 @@ import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
 import { Loader } from "@appica/ui-react/loader";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { StatusIcon, StatusRegion } from "./a11y-primitives";
+import { ScrollRegion, StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
 import { ArrowRight, Check, ChevronLeft, ChevronRight, List, Search, TextSize, X } from "@appica/icons-react";
 import {
@@ -137,7 +137,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
       <DrawerContent className="w-[min(90vw,22rem)]" closeLabel="关闭目录"><DrawerTitle className="sr-only">目录</DrawerTitle>{drawer && directory}</DrawerContent>
     </Drawer>
     <div className="reader">
-      <div className="reader-scroll" ref={article}>
+      <ScrollRegion className="reader-scroll" ref={article} label="本章原文">
         <div className="book-cover">
           <Image src="/coast.webp" fill alt="" unoptimized loading="eager" className="object-cover" />
           <div className="relative">
@@ -154,10 +154,10 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
             <h1>{heading.name.split(/[\s　]+/).map((x, i) => <span key={i}>{x}</span>)}</h1>
           </header>
           {reviews.has(index) && <aside className="chapter-review" aria-label="本章待核对说明"><strong>待核对</strong>{reviews.get(index)}</aside>}
-          <div className="reading-text" tabIndex={0} aria-label="本章原文">{content}</div>
+          <div className="reading-text">{content}</div>
           {index < book.chapters.length && <Button variant="ghost" className="mt-8" onClick={() => pick(index + 1)}>下一篇 <ArrowRight data-icon="end" /></Button>}
         </article>
-      </div>
+      </ScrollRegion>
       <div className="reader-dock">
         <div className="flex items-center gap-1">
           <Button aria-label="打开目录" className="lg:hidden" size="icon-sm" variant="ghost" onClick={() => setDrawer(true)}><List /></Button>
