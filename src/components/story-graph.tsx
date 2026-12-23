@@ -63,7 +63,8 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { SelectableRowButton, StatusRegion, ToggleChip } from "./a11y-primitives";
+import { buildAccessibleLabel, SelectableRowButton, StatusRegion } from "./a11y-primitives";
+import { ToggleChip } from "./toggle-chip";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
@@ -198,7 +199,7 @@ export function StoryGraph({
   const { running, target } = useDirection();
   const inspectorHeadingId = useId();
   const [viewMode, setViewMode] = useState<"graph" | "list">(() => {
-    const compact = window.matchMedia("(max-width: 48rem)").matches;
+    const compact = typeof window !== "undefined" && window.matchMedia("(max-width: 48rem)").matches;
     return screenplay.entities.length > (compact ? 9 : 32) ? "list" : "graph";
   });
   const [typeFilters, setTypeFilters] = useState<string[]>([]);
@@ -206,7 +207,9 @@ export function StoryGraph({
   const [query, setQuery] = useState("");
   const [hoveredEntityId, setHoveredEntityId] = useState<string | null>(null);
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
-  const [positions, setPositions] = useState<Record<string, NodePos>>({});
+  const [positions, setPositions] = useState<Record<string, NodePos>>(() =>
+    computeInitialLayout(screenplay.entities, screenplay.relations),
+  );
   const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [pendingDelete, setPendingDelete] = useState<
@@ -216,6 +219,7 @@ export function StoryGraph({
   >(null);
 
   const graphHelpId = useId();
+  const nodeDescPrefix = useId();
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<
     | { kind: "node"; id: string; moved: boolean }
@@ -685,6 +689,24 @@ export function StoryGraph({
                 <p className="sr-only" id={graphHelpId}>
                   使用方向键在故事图谱的节点和关系之间切换焦点，按 Enter 或空格选中节点或完成连线，按 Shift 加方向键微调已选节点位置，按 Delete 或 Backspace 删除已选项。
                 </p>
+                <div className="sr-only">
+                  {filteredEntities.map((entity, index) => {
+                    if (!positions[entity.id]) return null;
+                    const degree = degreeMap.get(entity.id) ?? 0;
+                    const isConnectSource = connectFromId === entity.id;
+                    const nodeType = entity.type || "实体";
+                    const connectHint = isConnectSource
+                      ? "，当前连线起点"
+                      : connectFromId
+                        ? "，按 Enter 或空格完成连线"
+                        : "";
+                    return (
+                      <span id={`${nodeDescPrefix}-${index}`} key={entity.id}>
+                        {`类型：${nodeType}，${degree} 条关系${connectHint}`}
+                      </span>
+                    );
+                  })}
+                </div>
                 <svg
                   aria-describedby={graphHelpId}
                   aria-label="故事图谱"
@@ -884,28 +906,23 @@ export function StoryGraph({
                     })}
 
                     {/* Nodes */}
-                    {filteredEntities.map((entity) => {
+                    {filteredEntities.map((entity, index) => {
                       const pos = positions[entity.id];
                       if (!pos) return null;
                       const style = getEntityTypeStyle(entity.type, entityTypes);
                       const degree = degreeMap.get(entity.id) ?? 0;
                       const radius = Math.min(28, 17 + degree * 2);
                       const isSelected = selectedEntityId === entity.id;
-                      const isConnectSource = connectFromId === entity.id;
                       const isLive = (touched?.kind === "entity" && touched.id === entity.id) || (running && target?.kind === "entity" && target.id === entity.id);
                       const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
                       const nodeItemId = `node:${entity.id}`;
                       const nodeName = entity.name || entity.id;
-                      const nodeType = entity.type || "实体";
-                      const connectHint = isConnectSource
-                        ? "，当前连线起点"
-                        : connectFromId
-                          ? "，按 Enter 或空格完成连线"
-                          : "";
+                      const nodeDescId = `${nodeDescPrefix}-${index}`;
 
                       return (
                         <g
-                          aria-label={`${nodeName}，类型：${nodeType}，${degree} 条关系${connectHint}`}
+                          aria-describedby={nodeDescId}
+                          aria-label={buildAccessibleLabel([nodeName, entity.type])}
                           aria-pressed={isSelected}
                           className="sf-graph-item cursor-pointer transition-opacity"
                           key={entity.id}
@@ -1093,9 +1110,14 @@ export function StoryGraph({
                         </Button>
                       }
                     />
-                    <span className="w-10 text-center font-mono text-xs text-foreground-muted">
-                      {Math.round(zoom * 100)}%
-                    </span>
+                    <StatusRegion
+                      as="span"
+                      srPrefix="画布缩放 "
+                      debounceMs={150}
+                      className="w-10 text-center font-mono text-xs text-foreground-muted"
+                    >
+                      {`${Math.round(zoom * 100)}%`}
+                    </StatusRegion>
                     <ToolbarButton
                       aria-label="放大"
                       onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
@@ -1351,9 +1373,14 @@ export function StoryGraph({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-foreground-muted">节点位置</span>
-                        <span className="font-mono text-xs text-foreground-muted">
-                          X {Math.round(positions[selectedEntity.id].x)} · Y {Math.round(positions[selectedEntity.id].y)}
-                        </span>
+                        <StatusRegion
+                          as="span"
+                          srPrefix="节点位置 "
+                          debounceMs={150}
+                          className="font-mono text-xs text-foreground-muted"
+                        >
+                          {`X ${Math.round(positions[selectedEntity.id].x)} · Y ${Math.round(positions[selectedEntity.id].y)}`}
+                        </StatusRegion>
                       </div>
                       <Toolbar
                         aria-label="微调节点位置"
