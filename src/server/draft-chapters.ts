@@ -247,7 +247,7 @@ export async function draftChapters(
     }
   }
   try {
-    await Promise.all(Array.from({ length: Math.min(queue.length, 2) }, worker));
+    await Promise.all(Array.from({ length: Math.min(queue.length, limits.maxDraftConcurrency) }, worker));
   } catch (error) {
     abort.abort();
     if (signal?.aborted) {
