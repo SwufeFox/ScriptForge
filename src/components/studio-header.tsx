@@ -5,7 +5,7 @@ import { Button } from "@appica/ui-react/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
 import { useTheme } from "@appica/ui-react/hooks/use-theme";
 import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Key, Lock, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
-import { StatusRegion } from "./a11y-primitives";
+import { buildAccessibleLabel, StatusRegion } from "./a11y-primitives";
 import type { StudioTab } from "./result-panel";
 
 interface StudioHeaderProps {
@@ -83,10 +83,10 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
       <StatusRegion as="span" className="sr-only xl:not-sr-only xl:me-2 xl:text-xs xl:text-foreground-muted">
         {saved === "saved" ? "已保存" : null}
       </StatusRegion>
-      {authenticated === false && <Button aria-label="验证访问口令" title="验证访问口令" disabled={running} onClick={onAuth} size="sm" variant="soft"><Lock /><span className="hidden sm:inline">验证口令</span></Button>}
-      {title && <Button ref={historyButtonRef} aria-label="历史对话与改动" title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
-      <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
-      {hasScript && <Button aria-label="导出" title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
+      {authenticated === false && <Button aria-label={buildAccessibleLabel("验证口令")} title="验证访问口令" disabled={running} onClick={onAuth} size="sm" variant="soft"><Lock /><span className="hidden sm:inline">验证口令</span></Button>}
+      {title && <Button ref={historyButtonRef} aria-label={buildAccessibleLabel("历史", "历史对话与改动")} title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
+      <Button className="open-file" aria-label={buildAccessibleLabel(title ? "打开" : "打开文件", "打开文件")} title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
+      {hasScript && <Button aria-label={buildAccessibleLabel("导出")} title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="更多" title="更多" />}><Dots /></DropdownMenuTrigger>
         <DropdownMenuContent align="end">

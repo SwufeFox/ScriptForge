@@ -57,20 +57,39 @@ registerHooks({
   },
 
   load(url, context, nextLoad) {
-    if (url.startsWith("file:") && url.includes("/node_modules/agent-loop-dsl/") && url.endsWith(".ts")) {
-      const source = fs.readFileSync(fileURLToPath(url), "utf8");
-      const { outputText } = ts.transpileModule(source, {
-        compilerOptions: {
-          module: ts.ModuleKind.ESNext,
-          target: ts.ScriptTarget.ES2023,
-        },
-        fileName: fileURLToPath(url),
-      });
-      return {
-        format: "module",
-        source: outputText,
-        shortCircuit: true,
-      };
+    if (url.startsWith("file:")) {
+      const filePath = fileURLToPath(url);
+      if (url.includes("/node_modules/agent-loop-dsl/") && url.endsWith(".ts")) {
+        const source = fs.readFileSync(filePath, "utf8");
+        const { outputText } = ts.transpileModule(source, {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2023,
+          },
+          fileName: filePath,
+        });
+        return {
+          format: "module",
+          source: outputText,
+          shortCircuit: true,
+        };
+      }
+      if (filePath.startsWith(repoRoot) && !filePath.includes(`${path.sep}node_modules${path.sep}`) && url.endsWith(".tsx")) {
+        const source = fs.readFileSync(filePath, "utf8");
+        const { outputText } = ts.transpileModule(source, {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2023,
+            jsx: ts.JsxEmit.ReactJSX,
+          },
+          fileName: filePath,
+        });
+        return {
+          format: "module",
+          source: outputText,
+          shortCircuit: true,
+        };
+      }
     }
     return nextLoad(url, context);
   },
