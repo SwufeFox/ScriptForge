@@ -8,7 +8,7 @@ import type {
   ToolResult,
   World,
 } from "agent-loop-dsl/src/core/types";
-import { GenerationError, InterruptedResponse } from "./errors";
+import { GenerationError, InterruptedResponse, NeedSourceError } from "./errors";
 import type { AgentStreamEvent } from "../types/api";
 import { componentStream } from "./component-stream";
 
@@ -347,6 +347,9 @@ ${declarations.filter(t => t !== output).map(t => `${t.name} ${t.description} ${
           result = await handler.run(call.arguments);
         } catch (error) {
           signal?.throwIfAborted();
+          if (error instanceof NeedSourceError) {
+            throw error;
+          }
           result = { text: error instanceof Error ? error.message : "工具执行失败", isError: true };
         }
       }

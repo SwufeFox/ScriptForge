@@ -18,13 +18,13 @@ import { parseManuscript } from "../lib/manuscript";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { DirectionContext, SelectionAction } from "./direct-edit";
-import { AgentPanel } from "./agent-panel";
-import { AuthDialog } from "./auth-dialog";
 import { IntakeStage } from "./intake-stage";
 import { LiveStage } from "./live-stage";
 import { StudioHeader } from "./studio-header";
 import type { StudioTab } from "./result-panel";
 
+const AgentPanel = dynamic(() => import("./agent-panel").then(m => m.AgentPanel));
+const AuthDialog = dynamic(() => import("./auth-dialog").then(m => m.AuthDialog));
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
@@ -388,20 +388,26 @@ export function Workspace() {
     if (running) return false;
     const { snapshot, textError: currentTextError } = flushPendingText();
     if (currentTextError) { setError("请先修正剧本文本中的错误。"); return false; }
-    const payload = mapDraftToGenerateRequest(snapshot.draft, book);
     if (view === "source" && request.kind === "adapt") void import("./result-panel");
     const whole = request.kind === "adapt" && !request.chapter;
     const focus = request.kind === "adapt" ? request.chapter : view === "source" ? snapshot.chapter : undefined;
-    payload.context = {
-      chapter: focus, scene: request.kind !== "adapt" && (target.kind === "beat" || target.kind === "scene") ? target.id : undefined,
-      target: request.kind === "adapt" ? undefined : target,
-      conversation: snapshot.conversation, revisions: snapshot.revisions,
-    };
+    const activeSceneId = request.kind !== "adapt" && (target.kind === "beat" || target.kind === "scene") ? target.id : undefined;
+    const effectiveTarget = request.kind === "adapt" ? undefined : target;
+    const payload = mapDraftToGenerateRequest(snapshot.draft, book, {
+      mode: request.kind,
+      project: snapshot.document,
+      chapter: focus,
+      sceneId: activeSceneId,
+      target: effectiveTarget,
+      chapterIndexes: request.kind === "adapt" && request.chapter ? [request.chapter] : undefined,
+      conversation: snapshot.conversation,
+      revisions: snapshot.revisions,
+    });
     setHistoryOpen(false);
     setError("");
     const currentTitle = snapshot.draft.title.trim() || book.title || snapshot.document?.source.title || "未命名作品";
     const scope = request.kind === "adapt" ? whole ? currentTitle : context.label : target.label;
-    void run(snapshot, payload, request, scope).then(done => { if (done) setPin(undefined); });
+    void run(snapshot, payload, request, scope, book).then(done => { if (done) setPin(undefined); });
     return true;
   }, [running, flushPendingText, book, view, target, context.label, run]);
 
@@ -519,11 +525,6 @@ export function Workspace() {
     setAuthOpen(true);
   }, []);
 
-  const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
-    scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
-    status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} historyPanelId={HISTORY_PANEL_ID}
-    historyButtonRef={historyButtonRef} resetKey={promptReset}
-    undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />;
   return <DirectionContext.Provider value={direction}>
     <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
@@ -561,7 +562,11 @@ export function Workspace() {
           text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing} touched={touched} onChange={changeScript} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
-      {active && panel}
+      {active && <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
+        scope={target.label} pinned={pin} unpin={unpin} focusRequest={focusRequest}
+        status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} historyPanelId={HISTORY_PANEL_ID}
+        historyButtonRef={historyButtonRef} resetKey={promptReset}
+        undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />}
     </div>
     {dialog && <SourceDrawer draft={draft} mode={dialog} onClose={() => setDialog(null)} onSave={changeDraft} />}
     {authOpen && <AuthDialog

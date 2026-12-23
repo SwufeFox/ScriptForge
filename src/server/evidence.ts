@@ -5,6 +5,6 @@ export function findEvidence(chapters: SourceChapterInput[], indexes: number[], 
   if (typeof value !== "string" || !value.trim()) return null;
   const quote = value.trim();
   const needle = quote.replace(/\s/g, "");
-  const source = chapters.find(c => indexes.includes(c.index) && c.content.replace(/\s/g, "").includes(needle));
+  const source = chapters.find(c => indexes.includes(c.index) && typeof c.content === "string" && c.content.replace(/\s/g, "").includes(needle));
   return source ? { chapter_index: source.index, quote } : null;
 }
