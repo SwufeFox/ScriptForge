@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
-import { streamScreenplay } from "../../lib/http";
-import type { AgentStreamEvent, GenerateRequest, ScreenplayMutation, TouchedTarget } from "../../types/api";
+import { isNeedSourceError, streamScreenplay } from "../../lib/http";
+import type { AgentStreamEvent, GenerateRequest, GenerateResponse, ScreenplayMutation, TouchedTarget } from "../../types/api";
 import type { Properties, ScreenplayDocument } from "../../types/screenplay";
 import { screenplayToToml, tomlToScreenplay } from "../../lib/formats";
-import { parseManuscript } from "../../lib/manuscript";
+import { parseManuscript, type Manuscript } from "../../lib/manuscript";
 import { insertDraftScenes, withoutEntity } from "../../lib/screenplay-helpers";
 import { draftFromScript } from "./form";
+import { hydrateRequestChapters } from "./mapper";
 import { recordChange } from "./revisions";
 import { createLiveOutput } from "./live-output";
 import type { AgentAction, ConversationTurn, Snapshot } from "./storage";
@@ -46,7 +47,7 @@ function initialDocument(payload: GenerateRequest): ScreenplayDocument {
       ...(author ? { author } : {}),
       language: "zh-CN",
       chapter_count: chapters.length,
-      chapters: chapters.map(({ content: _content, ...chapter }) => chapter),
+      chapters: chapters.map(({ content: _content, content_omitted: _omitted, ...chapter }) => chapter),
     },
     adaptation: {
       style: payload.adaptation.style.trim() || "标准剧本",
@@ -195,6 +196,58 @@ function changedScenes(before: ScreenplayDocument | null, after: ScreenplayDocum
   }).map(scene => scene.id);
 }
 
+export async function runStreamWithHydration(
+  initialPayload: GenerateRequest,
+  options: {
+    signal?: AbortSignal;
+    onEvent?: (event: AgentStreamEvent) => void;
+    book?: Manuscript;
+    rawText?: string;
+    project?: ScreenplayDocument | null;
+    hasMutated: () => boolean;
+    onRetry?: (nextPayload: GenerateRequest, chapterIndexes: number[] | "all") => void;
+    streamFn?: typeof streamScreenplay;
+  },
+): Promise<{ result: GenerateResponse; payload: GenerateRequest; retried: boolean }> {
+  const stream = options.streamFn ?? streamScreenplay;
+  let activePayload = initialPayload;
+  let retried = false;
+
+  while (true) {
+    try {
+      const result = await stream(activePayload, { signal: options.signal, onEvent: options.onEvent });
+      return { result, payload: activePayload, retried };
+    } catch (error) {
+      if (
+        !options.signal?.aborted &&
+        !retried &&
+        !options.hasMutated() &&
+        isNeedSourceError(error)
+      ) {
+        const resolvedBook = options.book ?? (options.rawText ? parseManuscript(options.rawText) : undefined);
+        if (resolvedBook) {
+          const hydrated = hydrateRequestChapters(
+            activePayload,
+            error.chapterIndexes,
+            resolvedBook,
+            options.project ?? activePayload.project,
+          );
+          const didHydrate = hydrated.source.chapters.some(
+            (chapter, index) => !chapter.content_omitted && activePayload.source.chapters[index]?.content_omitted,
+          );
+          if (didHydrate) {
+            retried = true;
+            activePayload = hydrated;
+            options.onRetry?.(activePayload, error.chapterIndexes);
+            continue;
+          }
+        }
+      }
+      throw error;
+    }
+  }
+}
+
 export function useAgent(
   setData: Dispatch<SetStateAction<Snapshot>>,
   showScene: (id: string) => void,
@@ -210,7 +263,7 @@ export function useAgent(
   // Retire the live surface in the same paint as the selected, committed scene.
   useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
-  const run = useCallback(async (data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) => {
+  const run = useCallback(async (data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string, book?: Manuscript) => {
     if (controller.current) return;
     const ctrl = new AbortController();
     controller.current = ctrl;
@@ -272,9 +325,11 @@ export function useAgent(
     }
     setStatus(request.kind === "adapt" ? "正在阅读原文…" : "正在查阅…");
     publish();
+    let activePayload = payload;
     let reviewed = 0;
     let latestScene: string | undefined;
     let streamed = false;
+    let hasMutated = false;
     function onEvent(event: AgentStreamEvent) {
       if (ctrl.signal.aborted) return;
       if (event.type !== "done") streamed = true;
@@ -308,20 +363,23 @@ export function useAgent(
         case "reading":
           for (const index of event.chapters) {
             activeChapters.add(index);
-            const c = payload.source.chapters[index - 1];
-            activity(c.title);
-            activity(c.content.slice(0, 160));
+            const c = activePayload.source.chapters[index - 1];
+            if (c) {
+              activity(c.title);
+              if (c.content) activity(c.content.slice(0, 160));
+            }
           }
           setReading(new Set(activeChapters));
           setStatus(`正在阅读 ${event.title}`);
           break;
         case "draft": {
+          hasMutated = true;
           reviewed += event.deferred.length;
-          const { title, author, chapters } = payload.source;
+          const { title, author, chapters } = activePayload.source;
           current = applyDraft(current ?? {
             version: "1.0", source: { title, author, language: "zh-CN", chapter_count: chapters.length,
-              chapters: chapters.map(({ content, ...chapter }) => chapter) },
-            adaptation: payload.adaptation, scenes: [], relations: [], entities: [],
+              chapters: chapters.map(({ content: _content, content_omitted: _omitted, ...chapter }) => chapter) },
+            adaptation: activePayload.adaptation, scenes: [], relations: [], entities: [],
           }, event);
           for (const scene of event.changes.scenes) for (const index of scene.source_chapters) activeChapters.delete(index);
           for (const { index } of event.deferred) activeChapters.delete(index);
@@ -335,12 +393,14 @@ export function useAgent(
           break;
         }
         case "mutation":
-          current = applyMutation(current ?? initialDocument(payload), event.mutation);
+          hasMutated = true;
+          current = applyMutation(current ?? initialDocument(activePayload), event.mutation);
           setTouched(event.touched);
           publish(current);
           if (event.touched?.kind === "scene" && event.touched.id) latestScene = event.touched.id;
           break;
         case "state":
+          hasMutated = true;
           current = event.screenplay;
           setTouched(event.touched);
           publish(current);
@@ -349,7 +409,23 @@ export function useAgent(
       }
     }
     try {
-      const result = await streamScreenplay(payload, { signal: ctrl.signal, onEvent });
+      const { result } = await runStreamWithHydration(activePayload, {
+        signal: ctrl.signal,
+        onEvent,
+        book,
+        rawText: data.draft.rawText,
+        project: originalDoc,
+        hasMutated: () => hasMutated,
+        onRetry(nextPayload) {
+          activePayload = nextPayload;
+          streamed = false;
+          reviewed = 0;
+          latestScene = undefined;
+          record = { ...record, actions: [], sceneIds: [] };
+          live.start(target, activePayload.project, request.kind === "adapt" || target?.kind === "source" || target?.kind === "scene");
+          setStatus("正在补充原文章节…");
+        },
+      });
       await live.settle(ctrl.signal);
       ctrl.signal.throwIfAborted();
       const asking = result.readOnly;

@@ -404,7 +404,8 @@ export function readRequest(body: unknown, limits: RequestLimits = getRequestLim
     );
   }
 
-  const hasRawText = typeof req.source.raw_text === "string" && req.source.raw_text.trim().length > 0;
+  const hasPopulatedChapters = Array.isArray(req.source.chapters) && req.source.chapters.length > 0;
+  const hasRawText = !hasPopulatedChapters && typeof req.source.raw_text === "string" && req.source.raw_text.trim().length > 0;
   if (hasRawText) {
     const book = parseManuscript(req.source.raw_text!);
     if (book.indexed && book.chapters.length > limits.maxChaptersPerRequest) {
@@ -437,18 +438,44 @@ export function readRequest(body: unknown, limits: RequestLimits = getRequestLim
         400,
       );
     }
+    const allowStubChapters =
+      Boolean(req.project) ||
+      req.mode === "ask" ||
+      req.mode === "edit" ||
+      req.mode === "auto" ||
+      ((req.mode === "adapt" || req.mode === undefined) &&
+        Array.isArray(req.chapter_indexes) &&
+        req.chapter_indexes.length > 0);
     req.source.chapters.forEach((chapter, i) => {
       if (!isRecord(chapter)) {
         throw new RequestValidationError("source.chapters 格式无效");
       }
-      if (typeof chapter.title !== "string" || typeof chapter.content !== "string" || !chapter.title.trim() || !chapter.content.trim()) {
+      if (typeof chapter.title !== "string" || !chapter.title.trim()) {
         throw new RequestValidationError("章节标题和正文不能为空");
       }
-      if (chapter.content.length > limits.maxChapterContentChars) {
-        throw new GenerationError(
-          `第 ${i + 1} 章正文过长，单章最多支持 ${limits.maxChapterContentChars} 字，请分段后再试。`,
-          400,
-        );
+      if (chapter.content_omitted !== undefined && typeof chapter.content_omitted !== "boolean") {
+        throw new RequestValidationError("source.chapters 格式无效");
+      }
+      const isStub = chapter.content_omitted === true || chapter.content === undefined;
+      if (isStub) {
+        if (!allowStubChapters) {
+          throw new RequestValidationError("章节标题和正文不能为空");
+        }
+        if (chapter.content !== undefined && typeof chapter.content !== "string") {
+          throw new RequestValidationError("source.chapters 格式无效");
+        }
+        chapter.content = undefined;
+        chapter.content_omitted = true;
+      } else {
+        if (typeof chapter.content !== "string" || !chapter.content.trim()) {
+          throw new RequestValidationError("章节标题和正文不能为空");
+        }
+        if (chapter.content.length > limits.maxChapterContentChars) {
+          throw new GenerationError(
+            `第 ${i + 1} 章正文过长，单章最多支持 ${limits.maxChapterContentChars} 字，请分段后再试。`,
+            400,
+          );
+        }
       }
       if (chapter.adaptation !== undefined && chapter.adaptation !== null) {
         throw new RequestValidationError("source.chapters 格式无效");

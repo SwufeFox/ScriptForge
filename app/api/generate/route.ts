@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { RequestValidationError } from "@/server/errors";
+import { NeedSourceError, RequestValidationError } from "@/server/errors";
 import { GenerationError, generateScreenplay } from "@/server/generate";
 import { guardGenerateRequest } from "@/server/request-guard";
 import { getRequestLimits } from "@/server/limits";
@@ -55,6 +55,12 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     } catch (error) {
       const resolved = timeout.isTimedOut() ? timeout.error : error;
+      if (resolved instanceof NeedSourceError) {
+        return NextResponse.json(
+          { error: resolved.message, code: "need_source", chapter_indexes: resolved.chapterIndexes },
+          { status: 409 },
+        );
+      }
       const status = resolved instanceof GenerationError ? resolved.status : 500;
       const message = resolved instanceof GenerationError ? resolved.message : "生成失败";
       console.error("generate failed:", resolved instanceof Error ? resolved.message : "生成失败");
@@ -78,6 +84,12 @@ export async function POST(request: Request) {
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
           const resolved = timeout.isTimedOut() ? timeout.error : error;
+          if (resolved instanceof NeedSourceError) {
+            if (!signal.aborted) {
+              send({ type: "need_source", chapter_indexes: resolved.chapterIndexes, reason: resolved.message });
+            }
+            return;
+          }
           console.error("generate stream failed:", resolved instanceof Error ? resolved.message : "生成失败");
           if (timeout.isTimedOut() && !cancelled.signal.aborted && !request.signal.aborted) {
             send({ type: "error", message: timeout.error.message });

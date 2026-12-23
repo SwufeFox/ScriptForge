@@ -17,3 +17,13 @@ export class GenerationError extends Error {
 }
 
 export class InterruptedResponse extends GenerationError {}
+
+export class NeedSourceError extends GenerationError {
+  chapterIndexes: number[] | "all";
+
+  constructor(chapterIndexes: number[] | "all", message = "需要补充原文章节正文。") {
+    super(message, 409);
+    this.name = "NeedSourceError";
+    this.chapterIndexes = chapterIndexes;
+  }
+}

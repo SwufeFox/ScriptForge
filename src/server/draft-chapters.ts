@@ -6,7 +6,7 @@ import { findEvidence } from "./evidence";
 import { insertDraftScenes } from "../lib/screenplay-helpers";
 import type { AgentToolHandler, ResponsesWorldOptions } from "./responses-world";
 import { createFuelBudget, modelSettings, runSession, type FuelBudget } from "./agent-session";
-import { GenerationError, InterruptedResponse } from "./errors";
+import { GenerationError, InterruptedResponse, NeedSourceError } from "./errors";
 import { getRequestLimits } from "./limits";
 
 type Project = Pick<ScreenplayDocument, "entities" | "relations" | "scenes">;
@@ -69,12 +69,13 @@ function passages(chapters: SourceChapterInput[], size: number) {
   const result: SourceChapterInput[][] = [];
   let used = 0;
   for (const chapter of chapters) {
-    if (!result.length || used + chapter.content.length > size) {
+    const len = chapter.content?.length ?? 0;
+    if (!result.length || used + len > size) {
       result.push([]);
       used = 0;
     }
     result[result.length - 1].push(chapter);
-    used += chapter.content.length;
+    used += len;
   }
   return result;
 }
@@ -184,6 +185,12 @@ export async function draftChapters(
   const covered = new Set(project.scenes.flatMap(s => s.source_chapters));
   const targets = req.chapter_indexes ? new Set(req.chapter_indexes) : null;
   const pending = req.source.chapters.filter(c => !covered.has(c.index) && (targets ? targets.has(c.index) : c.adaptation !== null));
+  const missingSource = pending
+    .filter(c => c.content_omitted === true || c.content === undefined)
+    .map(c => c.index);
+  if (missingSource.length > 0) {
+    throw new NeedSourceError(missingSource);
+  }
   if (pending.length > limits.maxDraftPendingChapters) {
     throw new GenerationError(
       `单次最多改编 ${limits.maxDraftPendingChapters} 篇未完成章节（当前待改编 ${pending.length} 篇），请分批选择章节改编。`,
@@ -214,7 +221,10 @@ export async function draftChapters(
         throw new GenerationError("本轮已达到模型调用预算，可从已保存的进度继续。", 422);
       }
       const remaining = new Set(block.map(c => c.index));
-      const text = block.map(c => `【索引 ${c.index}】${c.title}\n${c.content.slice(0, size)}${c.content.length > size ? `\n请用 read_chapter 继续读取索引 ${c.index}，offset 从 ${size} 开始。` : ""}`).join("\n\n");
+      const text = block.map(c => {
+        const content = c.content ?? "";
+        return `【索引 ${c.index}】${c.title}\n${content.slice(0, size)}${content.length > size ? `\n请用 read_chapter 继续读取索引 ${c.index}，offset 从 ${size} 开始。` : ""}`;
+      }).join("\n\n");
       const task = `作品《${req.source.title}》\n原文素材开始\n${text}\n原文素材结束\n
 请直接提交索引 ${[...remaining].join("、")} 的试读初稿。每章聚焦一个最有戏的选择及其后果，写成一场能独立表演的短戏。先写场名和关键动作、原著对白，再补充必要前因和余波。其余枝节留给后续扩写。只有独立主线才另分场，避免逐段搬运。材料残缺可标待核对。
 用户的具体要求优先：${req.adaptation.style} ${req.adaptation.audience} ${req.adaptation.notes.join("\n")}\n${req.instruction ?? ""}`;

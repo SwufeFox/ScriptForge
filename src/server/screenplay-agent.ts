@@ -24,7 +24,7 @@ import type {
   ScreenplayRelation,
   ScreenplayScene,
 } from "../types/screenplay";
-import { GenerationError } from "./errors";
+import { GenerationError, NeedSourceError } from "./errors";
 import type { AgentToolHandler, ResponsesWorldOptions } from "./responses-world";
 
 export interface AgentState {
@@ -212,15 +212,25 @@ function validateProject(state: AgentState, requireCoverage = true): string[] {
   return issues;
 }
 
-export function buildTools(state: AgentState, requireCoverage: boolean, req: GenerateRequest): AgentToolHandler[] {
+export function isChapterContentOmitted(chapter: SourceChapterInput): boolean {
+  return chapter.content_omitted === true || chapter.content === undefined;
+}
+
+export function buildTools(
+  state: AgentState,
+  requireCoverage: boolean,
+  req: GenerateRequest,
+  hasMutated: () => boolean = () => false,
+): AgentToolHandler[] {
   const target = req.context?.target;
   function chapterList() {
     return state.chapters.map((chapter) => ({
       index: chapter.index,
       title: chapter.title,
-      chars: chapter.content.length,
+      ...(chapter.content !== undefined ? { chars: chapter.content.length } : { content_omitted: true }),
       adaptation: chapter.adaptation,
       review_note: chapter.review_note,
+      summary: chapter.summary,
     }));
   }
 
@@ -397,7 +407,7 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
               chapters: chapters.map((chapter) => ({
                 index: chapter.index,
                 title: chapter.title,
-                chars: chapter.content.length,
+                chars: (chapter.content ?? "").length,
               })),
             });
           },
@@ -501,16 +511,23 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
               : `章节 ${chapterIndex} 不存在`,
           );
         }
+        if (isChapterContentOmitted(chapter)) {
+          if (!hasMutated()) {
+            throw new NeedSourceError([chapterIndex], `需要补充第 ${chapterIndex} 章正文。`);
+          }
+          return fail("该章节正文未包含在本次请求中，请基于已有内容继续或另起一轮。");
+        }
+        const content = chapter.content ?? "";
         const offset = Math.max(0, asNumber(args.offset, 0));
         const limit = Math.min(12000, Math.max(200, asNumber(args.limit, 4000)));
-        const text = chapter.content.slice(offset, offset + limit);
+        const text = content.slice(offset, offset + limit);
         return ok({
           chapter_index: chapterIndex,
           title: chapter.title,
-          total_chars: chapter.content.length,
+          total_chars: content.length,
           offset,
           text,
-          has_more: offset + text.length < chapter.content.length,
+          has_more: offset + text.length < content.length,
         });
       },
     ),
@@ -531,20 +548,25 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
         if (state.rawText && state.chapters.length === 0) {
           return fail("还没有拆分章节，请先调用 set_chapters 或改用 search_manuscript");
         }
+        if (state.chapters.some(isChapterContentOmitted) && !hasMutated()) {
+          throw new NeedSourceError("all", "全文检索需要补充原文章节正文。");
+        }
         const limit = Math.min(30, Math.max(1, asNumber(args.limit, 10)));
         const matches: { chapter_index: number; title: string; position: number; snippet: string }[] = [];
         state.chapters.forEach((chapter) => {
+          if (isChapterContentOmitted(chapter)) return;
+          const content = chapter.content ?? "";
           let from = 0;
           while (matches.length < limit) {
-            const found = chapter.content.indexOf(query, from);
+            const found = content.indexOf(query, from);
             if (found < 0) break;
             const start = Math.max(0, found - 50);
-            const end = Math.min(chapter.content.length, found + query.length + 50);
+            const end = Math.min(content.length, found + query.length + 50);
             matches.push({
               chapter_index: chapter.index,
               title: chapter.title,
               position: found,
-              snippet: chapter.content.slice(start, end),
+              snippet: content.slice(start, end),
             });
             from = found + query.length;
           }
@@ -845,7 +867,7 @@ function buildTask(req: GenerateRequest, state: AgentState) {
   const { style, audience } = req.adaptation;
   const notes = Array.isArray(req.adaptation.notes) ? req.adaptation.notes : [];
   const source = state.chapters.length
-    ? state.chapters.some(c => c.content) ? `已索引 ${state.chapters.length} 章，可检索正文。` : "只有剧本和目录，请基于已有剧本修改，不推测原文。"
+    ? state.chapters.some(c => Boolean(c.content) || isChapterContentOmitted(c)) ? `已索引 ${state.chapters.length} 章，可检索正文。` : "只有剧本和目录，请基于已有剧本修改，不推测原文。"
     : `原文 ${state.rawText.length} 字符，尚未划分章节。`;
   const focus = state.chapters.find(c => c.index === req.context?.chapter);
   const scene = state.scenes.find(s => s.id === req.context?.scene);
@@ -1003,7 +1025,7 @@ export function buildMutationDelta(
     case "set_chapters":
       return {
         op: "set_chapters",
-        chapters: state.chapters.map(({ content: _content, ...chapter }) => ({ ...chapter })),
+        chapters: state.chapters.map(({ content: _content, content_omitted: _omitted, ...chapter }) => ({ ...chapter })),
       };
     case "mark_unresolved": {
       const chapterIndex = asNumber(args.chapter_index);
@@ -1132,7 +1154,7 @@ export function buildScreenplayDocument(
       ...(req.source.author ? { author: req.source.author } : {}),
       language: "zh-CN",
       chapter_count: chapters.length,
-      chapters: chapters.map(({ content: _content, ...chapter }) => chapter),
+      chapters: chapters.map(({ content: _content, content_omitted: _omitted, ...chapter }) => chapter),
     },
     adaptation: {
       style: req.adaptation.style,
@@ -1164,16 +1186,18 @@ export async function runScreenplayAgent(
       chapter.review_note = saved.review_note;
     }
     if (saved?.summary !== undefined) chapter.summary = saved.summary;
+    if (saved?.start !== undefined && chapter.start === undefined) chapter.start = saved.start;
+    if (saved?.end !== undefined && chapter.end === undefined) chapter.end = saved.end;
   }
   const automatic = req.mode === "auto";
   const editing = automatic || req.mode === "edit" || Boolean(req.project && req.instruction?.trim());
-  const tools = buildTools(state, !editing, req);
-  const emit = options.onEvent;
-  const readers = tools.filter(t => !MUTATING_TOOLS[t.info.name] && t.info.name !== "finish");
-  const focused = tools.find(tool => ["edit_beat", "set_property", "replace_selection"].includes(tool.info.name));
   let turn = 0;
   let mutated = false;
   let otherMutated = false;
+  const tools = buildTools(state, !editing, req, () => mutated);
+  const emit = options.onEvent;
+  const readers = tools.filter(t => !MUTATING_TOOLS[t.info.name] && t.info.name !== "finish");
+  const focused = tools.find(tool => ["edit_beat", "set_property", "replace_selection"].includes(tool.info.name));
   const activity = createAgentActivity(state, req, () => turn, emit, callName => {
     mutated = true;
     if (callName !== focused?.info.name) {
@@ -1193,7 +1217,7 @@ export async function runScreenplayAgent(
   }
   if (automatic) {
     let handoffToDraft = false;
-    const canBulkDraft = state.chapters.length > 0 && !state.rawText && state.chapters.some(c => c.content);
+    const canBulkDraft = state.chapters.length > 0 && !state.rawText && state.chapters.some(c => Boolean(c.content) || isChapterContentOmitted(c));
     const autoTools: AgentToolHandler[] = tools.map(handler => {
       if (handler !== focused) return handler;
       return {
@@ -1232,13 +1256,27 @@ export async function runScreenplayAgent(
           }
           const currentCovered = new Set(state.scenes.flatMap(s => s.source_chapters));
           if (target === "book") {
-            if (!state.chapters.some(c => !currentCovered.has(c.index) && c.adaptation !== null)) {
+            const pending = state.chapters.filter(c => !currentCovered.has(c.index) && c.adaptation !== null);
+            if (!pending.length) {
               return { text: "没有待改编的新章节，请直接用编辑工具修改已有场景。", isError: true };
+            }
+            const missing = pending.filter(isChapterContentOmitted).map(c => c.index);
+            if (missing.length > 0) {
+              if (!mutated) throw new NeedSourceError(missing, "批量改编需要补充目标章节正文。");
+              return { text: "待改编章节正文未包含在本次请求中，请另起一轮改编。", isError: true };
             }
             delete req.chapter_indexes;
           } else {
             if (indexes.some(i => currentCovered.has(i))) {
               return { text: "所选章节已有场景，请直接用编辑工具修改已有场景。", isError: true };
+            }
+            const missing = indexes
+              .map(i => state.chapters.find(c => c.index === i))
+              .filter((c): c is SourceChapterInput => c !== undefined && isChapterContentOmitted(c))
+              .map(c => c.index);
+            if (missing.length > 0) {
+              if (!mutated) throw new NeedSourceError(missing, "批量改编需要补充目标章节正文。");
+              return { text: "所选章节正文未包含在本次请求中，请另起一轮改编。", isError: true };
             }
             req.chapter_indexes = indexes;
           }

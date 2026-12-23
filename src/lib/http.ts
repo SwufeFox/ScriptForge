@@ -5,27 +5,36 @@ export type HttpErrorCode =
   | "forbidden"
   | "rate_limited"
   | "unsupported_media_type"
+  | "need_source"
   | "request_failed";
 
 export class HttpError extends Error {
   status: number;
   code: HttpErrorCode;
   retryAfterSeconds?: number;
+  chapterIndexes?: number[] | "all";
 
   constructor(
     message: string,
-    options: { status: number; code: HttpErrorCode; retryAfterSeconds?: number },
+    options: { status: number; code: HttpErrorCode; retryAfterSeconds?: number; chapterIndexes?: number[] | "all" },
   ) {
     super(message);
     this.name = "HttpError";
     this.status = options.status;
     this.code = options.code;
     this.retryAfterSeconds = options.retryAfterSeconds;
+    this.chapterIndexes = options.chapterIndexes;
   }
 }
 
 export function isHttpError(error: unknown): error is HttpError {
   return error instanceof HttpError;
+}
+
+export function isNeedSourceError(
+  error: unknown,
+): error is HttpError & { code: "need_source"; chapterIndexes: number[] | "all" } {
+  return isHttpError(error) && error.code === "need_source" && error.chapterIndexes !== undefined;
 }
 
 export function parseRetryAfterHeader(value: string | null, nowMs = Date.now()): number | undefined {
@@ -45,8 +54,9 @@ export function parseRetryAfterHeader(value: string | null, nowMs = Date.now()):
 
 async function toHttpError(response: Response, fallbackMessage: string): Promise<HttpError> {
   let serverMessage = "";
+  let body: { error?: string; code?: string; chapter_indexes?: unknown } | null = null;
   try {
-    const body = (await response.json()) as { error?: string };
+    body = (await response.json()) as { error?: string; code?: string; chapter_indexes?: unknown };
     if (typeof body.error === "string" && body.error.trim()) {
       serverMessage = body.error.trim();
     }
@@ -55,6 +65,20 @@ async function toHttpError(response: Response, fallbackMessage: string): Promise
   }
 
   const retryAfterSeconds = parseRetryAfterHeader(response.headers.get("retry-after"));
+
+  if (response.status === 409 && body?.code === "need_source") {
+    const indexes = body.chapter_indexes;
+    const validIndexes =
+      indexes === "all" ||
+      (Array.isArray(indexes) && indexes.every((item) => typeof item === "number" && Number.isInteger(item)));
+    if (validIndexes) {
+      return new HttpError(serverMessage || "需要补充原文章节正文。", {
+        status: 409,
+        code: "need_source",
+        chapterIndexes: indexes as number[] | "all",
+      });
+    }
+  }
 
   if (response.status === 401) {
     return new HttpError(
@@ -188,28 +212,41 @@ export async function streamScreenplay(
     options.onEvent?.(event);
     if (event.type === "done") {
       finalResponse = event.response;
+    } else if (event.type === "need_source") {
+      throw new HttpError(event.reason || "需要补充原文章节正文。", {
+        status: 409,
+        code: "need_source",
+        chapterIndexes: event.chapter_indexes,
+      });
     } else if (event.type === "error") {
       throw new Error(event.message);
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let separatorIndex = buffer.indexOf("\n\n");
-    while (separatorIndex !== -1) {
-      const block = buffer.slice(0, separatorIndex);
-      buffer = buffer.slice(separatorIndex + 2);
-      if (block.trim()) {
-        flushChunk(block);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let separatorIndex = buffer.indexOf("\n\n");
+      while (separatorIndex !== -1) {
+        const block = buffer.slice(0, separatorIndex);
+        buffer = buffer.slice(separatorIndex + 2);
+        if (block.trim()) {
+          flushChunk(block);
+        }
+        separatorIndex = buffer.indexOf("\n\n");
       }
-      separatorIndex = buffer.indexOf("\n\n");
     }
-  }
 
-  if (buffer.trim()) {
-    flushChunk(buffer);
+    if (buffer.trim()) {
+      flushChunk(buffer);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
 
   if (!finalResponse) {
