@@ -10,6 +10,89 @@ import {
 } from "react";
 import { Button, type ButtonProps } from "@appica/ui-react/button";
 
+export type VisibleLabelInput = string | ReadonlyArray<string | null | undefined>;
+
+const ASCII_WORD_CHAR = /[A-Za-z0-9]/;
+
+/**
+ * Collapses ASCII and full-width whitespace runs into a single space and trims
+ * leading/trailing whitespace so visible labels and accessible names compare
+ * consistently across Chinese and Latin copy.
+ */
+export function normalizeAccessibleText(text: string): string {
+  return text.replace(/[\s\u3000]+/g, " ").trim();
+}
+
+function normalizeVisibleLabel(visibleLabel: VisibleLabelInput): string {
+  if (typeof visibleLabel === "string") {
+    return normalizeAccessibleText(visibleLabel);
+  }
+  return visibleLabel
+    .map((part) => (typeof part === "string" ? normalizeAccessibleText(part) : ""))
+    .filter((part) => part.length > 0)
+    .join(" ");
+}
+
+function startsWithVisibleLabel(visible: string, candidate: string): boolean {
+  const lowerVisible = visible.toLowerCase();
+  const lowerCandidate = candidate.toLowerCase();
+  if (!lowerCandidate.startsWith(lowerVisible)) {
+    return false;
+  }
+  if (candidate.length === visible.length) {
+    return true;
+  }
+  const lastVisibleChar = visible[visible.length - 1];
+  const nextCandidateChar = candidate[visible.length];
+  if (ASCII_WORD_CHAR.test(lastVisibleChar) && ASCII_WORD_CHAR.test(nextCandidateChar)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Builds an accessible name that begins with the normalized visible label text
+ * in visual order, satisfying WCAG 2.2 SC 2.5.3 (Label in Name):
+ * - W3C Technique G211 when no distinct trailing context is supplied.
+ * - W3C Technique G208 when appending trailing context, preserving natural
+ *   prefix continuations and normalizing Common Failure F96 patterns so the
+ *   visible label is never omitted or split.
+ */
+export function buildAccessibleLabel(
+  visibleLabel: VisibleLabelInput,
+  trailingContext?: string | null,
+): string {
+  const base = normalizeVisibleLabel(visibleLabel);
+  const context = typeof trailingContext === "string" ? normalizeAccessibleText(trailingContext) : "";
+  if (!base) {
+    return context;
+  }
+  if (!context || context.toLowerCase() === base.toLowerCase()) {
+    return base;
+  }
+  if (startsWithVisibleLabel(base, context)) {
+    return context;
+  }
+  return `${base} ${context}`;
+}
+
+/**
+ * Checks WCAG 2.2 SC 2.5.3 Label in Name containment, rejecting Common Failure
+ * F96 patterns where the accessible name omits, splits, or reorders visible
+ * label text.
+ */
+export function hasLabelInName(visibleLabel: VisibleLabelInput, accessibleName: string): boolean {
+  const visible = normalizeVisibleLabel(visibleLabel);
+  if (!visible) {
+    return true;
+  }
+  const accessible = normalizeAccessibleText(accessibleName);
+  if (!accessible) {
+    return false;
+  }
+  return accessible.toLowerCase().includes(visible.toLowerCase());
+}
+
 function hasRenderableContent(children: ReactNode): boolean {
   if (children === null || children === undefined || typeof children === "boolean") {
     return false;
