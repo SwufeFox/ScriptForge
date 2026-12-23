@@ -330,6 +330,39 @@ function changed<T extends object>(previous: T, next: T) {
   return patch;
 }
 
+function diffFields<T extends object>(previous: T, next: T): { full: Partial<T>; patch: Partial<T>; append: boolean } | undefined {
+  let full: Partial<T> | undefined;
+  let delta: Partial<T> | undefined;
+  let hasAppend = false;
+  let hasReplacement = false;
+
+  for (const key in next) {
+    const nextVal = next[key];
+    const prevVal = previous[key];
+    if (nextVal === undefined || nextVal === prevVal) continue;
+    full ??= {};
+    delta ??= {};
+    full[key] = nextVal;
+    if (typeof nextVal === "string" && typeof prevVal === "string" && prevVal.length > 0) {
+      if (nextVal.startsWith(prevVal)) {
+        hasAppend = true;
+        delta[key] = nextVal.slice(prevVal.length) as T[Extract<keyof T, string>];
+      } else {
+        hasReplacement = true;
+        delta[key] = nextVal;
+      }
+    } else {
+      delta[key] = nextVal;
+    }
+  }
+
+  if (!full || !delta) return undefined;
+  if (hasAppend && !hasReplacement) {
+    return { full, patch: delta, append: true };
+  }
+  return { full, patch: full, append: false };
+}
+
 function editPreview(name: string, fields: Fields): Extract<ComponentPatch, { component: "edit" }> | undefined {
   const edit = (field: Extract<ComponentPatch, { component: "edit" }>["field"], value: unknown) => {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return;
@@ -360,14 +393,16 @@ export function componentStream(id: string, name: string, send: (event: AgentStr
     const saved = scenes[index] ??= { fields: {}, beats: [] };
     const slug = object(scene.slugline) ? scene.slugline : scene;
     const chapter = Array.isArray(scene.source_chapters) ? scene.source_chapters[0] : undefined;
-    const fields = changed(saved.fields, {
+    const diff = diffFields(saved.fields, {
       chapter: typeof chapter === "number" ? chapter : undefined, title: text(scene.title),
       location: text(slug.location), locationId: text(slug.location_id), time: text(slug.time),
       summary: text(scene.summary), objective: text(scene.objective),
     });
-    if (fields) {
-      Object.assign(saved.fields, fields);
-      emit({ component: "scene", index, fields });
+    if (diff) {
+      Object.assign(saved.fields, diff.full);
+      emit(diff.append
+        ? { component: "scene", index, fields: diff.patch, append: true }
+        : { component: "scene", index, fields: diff.patch });
     }
     if (!Array.isArray(scene.beats)) return;
     // The previous tail may still be growing. Earlier array entries are already complete.
@@ -375,10 +410,12 @@ export function componentStream(id: string, name: string, send: (event: AgentStr
       const beat = scene.beats[i];
       if (!object(beat)) continue;
       const previous = saved.beats[i] ??= {};
-      const patch = changed(previous, { type: text(beat.type), speaker: text(beat.speaker), speakerId: text(beat.entity_id), content: text(beat.content) });
-      if (!patch) continue;
-      Object.assign(previous, patch);
-      emit({ component: "beat", scene: index, index: i, fields: patch });
+      const beatDiff = diffFields(previous, { type: text(beat.type), speaker: text(beat.speaker), speakerId: text(beat.entity_id), content: text(beat.content) });
+      if (!beatDiff) continue;
+      Object.assign(previous, beatDiff.full);
+      emit(beatDiff.append
+        ? { component: "beat", scene: index, index: i, fields: beatDiff.patch, append: true }
+        : { component: "beat", scene: index, index: i, fields: beatDiff.patch });
     }
   }
 
@@ -388,8 +425,15 @@ export function componentStream(id: string, name: string, send: (event: AgentStr
     const fields = parser.feed(delta);
     if (!fields) return;
     if (typeof fields.desc === "string" && fields.desc !== description) {
-      description = fields.desc;
-      emit({ component: "activity", description });
+      const nextDesc = fields.desc;
+      if (description.length > 0 && nextDesc.startsWith(description)) {
+        const suffix = nextDesc.slice(description.length);
+        description = nextDesc;
+        emit({ component: "activity", description: suffix, append: true });
+      } else {
+        description = nextDesc;
+        emit({ component: "activity", description });
+      }
     }
     if (fields.lookup !== undefined) return;
     if (name === "write_scenes" && Array.isArray(fields.scenes)) {
@@ -402,8 +446,13 @@ export function componentStream(id: string, name: string, send: (event: AgentStr
     } else {
       const edit = editPreview(name, fields);
       if (edit && edit.text && (!lastEdit || changed(lastEdit, edit))) {
+        const prevEdit = lastEdit;
         lastEdit = edit;
-        emit(edit);
+        if (prevEdit && prevEdit.field === edit.field && prevEdit.text.length > 0 && edit.text.startsWith(prevEdit.text)) {
+          emit({ ...edit, text: edit.text.slice(prevEdit.text.length), append: true });
+        } else {
+          emit(edit);
+        }
       }
     }
   }

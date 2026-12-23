@@ -6,8 +6,9 @@ import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { CircleDashed, Plus, Trash } from "@appica/icons-react";
 import { nextPropertyKey, parsePropertyInput, propertyText } from "../lib/screenplay-helpers";
-import type { Properties } from "../types/screenplay";
+import type { JsonValue, Properties } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
+import { ToggleButton } from "./a11y-primitives";
 import { DirectEdit, useDirection } from "./direct-edit";
 
 interface PropertiesEditorProps {
@@ -32,6 +33,7 @@ export function PropertiesEditor({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [rowKeys, setRowKeys] = useState<Record<string, string>>({});
+  const [lastValues, setLastValues] = useState<Record<string, Exclude<JsonValue, null>>>({});
   const [nextRowId, setNextRowId] = useState(1);
 
   if (prevOwnerId !== owner.id) {
@@ -39,6 +41,7 @@ export function PropertiesEditor({
     setDrafts({});
     setErrors({});
     setRowKeys({});
+    setLastValues({});
   }
 
   function clearRowState(key: string) {
@@ -77,6 +80,13 @@ export function PropertiesEditor({
       next[trimmed] = stableKey;
       return next;
     });
+    setLastValues((prev) => {
+      if (!(oldKey in prev)) return prev;
+      const next = { ...prev };
+      next[trimmed] = prev[oldKey];
+      delete next[oldKey];
+      return next;
+    });
     clearRowState(oldKey);
     const next: Properties = {};
     for (const [key, value] of entries) {
@@ -90,9 +100,25 @@ export function PropertiesEditor({
     onChange({ ...properties, [key]: parsePropertyInput(raw) });
   }
 
+  function toggleUnknown(key: string, currentValue: JsonValue) {
+    if (currentValue !== null) {
+      setLastValues((prev) => ({ ...prev, [key]: currentValue }));
+      onChange({ ...properties, [key]: null });
+      return;
+    }
+    const restored = Object.prototype.hasOwnProperty.call(lastValues, key) ? lastValues[key] : "";
+    onChange({ ...properties, [key]: restored });
+  }
+
   function removeKey(key: string) {
     clearRowState(key);
     setRowKeys((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setLastValues((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
       delete next[key];
@@ -189,10 +215,16 @@ export function PropertiesEditor({
                 </div>
                 <div className="flex items-center justify-end gap-1 @[24rem]:contents">
                   <DirectEdit className="sf-target-min" compact label={`让助手修改${key}`} target={{ ...owner, property: key, label: `${owner.label} · ${key}`, excerpt: value === null ? "未知" : propertyText(value) }} />
-                  <Button aria-label={`将${key}标为未知`} className="sf-target-min" title="标为未知" size="icon-sm" variant="ghost" type="button"
-                    aria-pressed={value === null} onClick={() => onChange({ ...properties, [key]: null })}>
+                  <ToggleButton
+                    aria-label={`将${key}标为未知`}
+                    className="sf-target-min"
+                    title={value === null ? "取消未知标记" : "标为未知"}
+                    size="icon-sm"
+                    pressed={value === null}
+                    onClick={() => toggleUnknown(key, value)}
+                  >
                     <CircleDashed />
-                  </Button>
+                  </ToggleButton>
                   <Button
                     aria-label={`删除属性 ${key}`}
                     className="sf-target-min text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
