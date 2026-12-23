@@ -60,7 +60,7 @@ export function SourceDrawer({ draft, mode, onClose, onSave }: SourceDrawerProps
               <FieldError match={Boolean(sourceError)}>{sourceError}</FieldError>
             </Field>
           ) : <>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {([['title','作品标题','未命名作品'],['author','作者','可选'],['style','改编风格','标准剧本'],['audience','目标受众','可选']] as const).map(([name, label, placeholder]) => (
                 <Field key={name}>
                   <FieldLabel>{label}</FieldLabel>

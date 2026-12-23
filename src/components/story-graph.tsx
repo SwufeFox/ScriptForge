@@ -212,6 +212,7 @@ export function StoryGraph({
   );
   const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [svgScale, setSvgScale] = useState(1);
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: "entity"; id: string; label: string }
     | { kind: "relation"; id: string; label: string }
@@ -295,6 +296,30 @@ export function StoryGraph({
     setPan({x: 0, y: 0});
     setZoom(1);
   }, [viewMode, query, typeFilters, filteredEntities.length]);
+
+  const hasGraphCanvas = viewMode === "graph" && filteredEntities.length > 0;
+
+  useEffect(() => {
+    if (!hasGraphCanvas) return;
+    const svg = svgRef.current;
+    if (!svg) return;
+    const updateScale = () => {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const next = Math.min(rect.width / CANVAS_W, rect.height / CANVAS_H);
+        setSvgScale((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+      }
+    };
+    updateScale();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateScale);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [hasGraphCanvas]);
+
+  const effectiveScale = Math.max(0.05, svgScale * zoom);
+  const minHitSize = Math.min(144, Math.ceil(24 / effectiveScale));
+  const minNodeHitRadius = Math.min(72, Math.ceil(12 / effectiveScale));
 
   const degreeMap = useMemo(() => {
     const counts = new Map<string, number>();
@@ -577,13 +602,13 @@ export function StoryGraph({
     <div className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
       <h1 className="sr-only">关系图谱</h1>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 max-lg:basis-full">
+        <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-2 max-lg:basis-full">
           <ToggleGroup aria-label="图谱视图" className="shrink-0" value={[viewMode]} onValueChange={value => { if (value[0] === "graph" || value[0] === "list") setViewMode(value[0]); }}>
             <Toggle value="graph" render={<Button variant="ghost" size="sm"><Network />图谱</Button>} />
             <Toggle value="list" render={<Button variant="ghost" size="sm"><List />清单</Button>} />
           </ToggleGroup>
           {entityTypes.length > 0 ? (
-            <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 *:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 max-sm:basis-full *:shrink-0">
               <ToggleChip
                 onClick={() => setTypeFilters([])}
                 pressed={typeFilters.length === 0}
@@ -616,8 +641,8 @@ export function StoryGraph({
           ) : null}
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5 max-lg:w-full">
-          <div className="relative min-w-0 flex-1 lg:w-44">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-lg:w-full">
+          <div className="relative min-w-[6.5rem] flex-1 lg:w-44">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-muted" />
             <Input
               aria-label="筛选实体"
@@ -791,8 +816,8 @@ export function StoryGraph({
                       const toLabel = getEntityLabel(screenplay.entities, rel.to);
                       const relType = rel.type || "关联";
                       const labelWidth = Math.max(44, relType.length * 11 + 14);
-                      const labelHitWidth = Math.max(labelWidth, Math.ceil(24 / zoom));
-                      const labelHitHeight = Math.max(20, Math.ceil(24 / zoom));
+                      const labelHitWidth = Math.max(labelWidth, minHitSize);
+                      const labelHitHeight = Math.max(20, minHitSize);
 
                       return (
                         <g
@@ -912,6 +937,7 @@ export function StoryGraph({
                       const style = getEntityTypeStyle(entity.type, entityTypes);
                       const degree = degreeMap.get(entity.id) ?? 0;
                       const radius = Math.min(28, 17 + degree * 2);
+                      const hitRadius = Math.max(radius, minNodeHitRadius);
                       const isSelected = selectedEntityId === entity.id;
                       const isLive = (touched?.kind === "entity" && touched.id === entity.id) || (running && target?.kind === "entity" && target.id === entity.id);
                       const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
@@ -978,6 +1004,7 @@ export function StoryGraph({
                           tabIndex={graphRoving.getTabIndex(nodeItemId)}
                           transform={`translate(${pos.x} ${pos.y})`}
                         >
+                          <circle fill="transparent" r={hitRadius} />
                           <circle
                             className="sf-graph-focus-outer"
                             fill="none"
@@ -1050,7 +1077,7 @@ export function StoryGraph({
                 {/* Canvas pan and zoom controls overlay */}
                 <Toolbar
                   aria-label="画布控制"
-                  className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md"
+                  className="absolute right-3 bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md sm:right-auto"
                 >
                   <ToolbarGroup aria-label="平移画布" className="gap-0.5">
                     <ToolbarButton
@@ -1099,7 +1126,7 @@ export function StoryGraph({
                       }
                     />
                   </ToolbarGroup>
-                  <ToolbarSeparator orientation="vertical" />
+                  <ToolbarSeparator className="max-sm:hidden" orientation="vertical" />
                   <ToolbarGroup aria-label="缩放画布" className="items-center gap-0.5">
                     <ToolbarButton
                       aria-label="缩小"

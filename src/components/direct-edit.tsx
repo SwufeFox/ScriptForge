@@ -27,6 +27,7 @@ export function DirectEdit({
   target,
   label,
   compact,
+  className,
   buttonRef,
   tabIndex,
   onFocus,
@@ -35,6 +36,7 @@ export function DirectEdit({
   target: AgentTarget;
   label: string;
   compact?: boolean;
+  className?: string;
   buttonRef?: (node: HTMLButtonElement | null) => void;
   tabIndex?: number;
   onFocus?: () => void;
@@ -42,7 +44,7 @@ export function DirectEdit({
 }) {
   const { aim, running } = useDirection();
   const button = <Button ref={buttonRef} type="button" aria-label={label} size={compact ? "icon-sm" : "sm"} variant="ghost"
-    className="direct-action" disabled={running} tabIndex={tabIndex} onFocus={onFocus} onKeyDown={onKeyDown}
+    className={className ? `direct-action ${className}` : "direct-action"} disabled={running} tabIndex={tabIndex} onFocus={onFocus} onKeyDown={onKeyDown}
     onClick={event => { event.stopPropagation(); aim(target); }}>
     <Sparkles />{!compact && <span>{label}</span>}
   </Button>;
