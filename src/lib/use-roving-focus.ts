@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
 export type RovingOrientation = "both" | "horizontal" | "vertical";
@@ -25,6 +25,7 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
 }: UseRovingFocusOptions) {
   const [activeId, setActiveId] = useState<string | null>(preferredId ?? items[0] ?? null);
   const elementsRef = useRef<Map<string, T | null>>(new Map());
+  const registerCallbacksRef = useRef<Map<string, (node: T | null) => void>>(new Map());
 
   const resolvedActiveId = useMemo(() => {
     if (activeId && items.includes(activeId)) return activeId;
@@ -32,16 +33,34 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
     return items[0] ?? null;
   }, [activeId, items, preferredId]);
 
-  const registerItem = useCallback(
-    (id: string) => (node: T | null) => {
-      if (node) {
-        elementsRef.current.set(id, node);
-      } else {
+  useEffect(() => {
+    const activeIds = new Set(items);
+    for (const id of registerCallbacksRef.current.keys()) {
+      if (!activeIds.has(id)) {
+        registerCallbacksRef.current.delete(id);
+      }
+    }
+    for (const id of elementsRef.current.keys()) {
+      if (!activeIds.has(id)) {
         elementsRef.current.delete(id);
       }
-    },
-    [],
-  );
+    }
+  }, [items]);
+
+  const registerItem = useCallback((id: string) => {
+    let callback = registerCallbacksRef.current.get(id);
+    if (!callback) {
+      callback = (node: T | null) => {
+        if (node) {
+          elementsRef.current.set(id, node);
+        } else {
+          elementsRef.current.delete(id);
+        }
+      };
+      registerCallbacksRef.current.set(id, callback);
+    }
+    return callback;
+  }, []);
 
   const focusItem = useCallback((id: string) => {
     setActiveId(id);
