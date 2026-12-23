@@ -1,7 +1,6 @@
 "use client";
 
 import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from "react";
-import { Chip, type ChipProps } from "@appica/ui-react/chip";
 
 function hasRenderableContent(children: ReactNode): boolean {
   if (children === null || children === undefined || typeof children === "boolean") {
@@ -70,24 +69,6 @@ export function StatusIcon({
       <Icon aria-hidden="true" className={iconClassName} />
       <span className="sr-only">{label}</span>
     </span>
-  );
-}
-
-export interface ToggleChipProps extends Omit<ChipProps, "aria-pressed"> {
-  pressed: boolean;
-}
-
-/**
- * Toggleable wrapper around Appica UI `Chip` that requires an explicit boolean
- * `pressed` state and exposes `aria-pressed`.
- */
-export function ToggleChip({ pressed, variant, ...props }: ToggleChipProps) {
-  return (
-    <Chip
-      aria-pressed={pressed}
-      variant={variant ?? (pressed ? "primary" : "outline")}
-      {...props}
-    />
   );
 }
 
