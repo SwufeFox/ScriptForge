@@ -3,6 +3,7 @@
 import { memo, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@appica/ui-react/button";
 import { ArrowBackUp } from "@appica/icons-react";
+import { ScrollRegion } from "./a11y-primitives";
 import type { LiveOutput } from "../features/workspace/live-output";
 import type { SourceChapter } from "../types/screenplay";
 import type { BeatPreview } from "../types/api";
@@ -48,7 +49,7 @@ export function LiveStage({ live, chapters, children }: { live: LiveOutput; chap
           <h1>正在起草</h1>
           <Button variant="ghost" size="sm" className="ms-auto" onClick={() => live.follow(false)}><ArrowBackUp />返回工作区</Button>
         </header>
-        <div className="live-scroll" ref={viewport} onScroll={event => {
+        <ScrollRegion className="live-scroll" label="正在起草的剧本内容" ref={viewport} onScroll={event => {
           const el = event.currentTarget;
           if (el.scrollTop < lastTop.current - 1) tail.current = false;
           else if (el.scrollHeight - el.scrollTop - el.clientHeight < 12) tail.current = true;
@@ -64,7 +65,7 @@ export function LiveStage({ live, chapters, children }: { live: LiveOutput; chap
             {scene.objective && <p className="text-xs leading-6 text-foreground-muted">戏剧目标　{scene.objective}</p>}
             {scene.beats.map((beat, i) => beat.content && <LiveBeat key={i} beat={beat} />)}
           </article>)}
-        </div>
+        </ScrollRegion>
       </section>}
     </main>
   );
