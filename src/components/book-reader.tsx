@@ -170,7 +170,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
             <PopoverTrigger render={<Button aria-label="正文字号" title="正文字号" variant="ghost" size="icon-sm" />}><TextSize /></PopoverTrigger>
             <PopoverContent className="flex-row items-center justify-between">
               <Button aria-label="减小字号" disabled={font <= 14} onClick={() => setFont(font - 2)} variant="ghost">−</Button>
-              <span className="text-sm tabular-nums">{font}</span>
+              <StatusRegion as="span" srPrefix="正文字号 " className="text-sm tabular-nums">{font}</StatusRegion>
               <Button aria-label="增大字号" disabled={font >= 32} onClick={() => setFont(font + 2)} variant="ghost">＋</Button>
             </PopoverContent>
           </Popover>
