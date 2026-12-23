@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { DELETE as deleteSession, GET as getSession, POST as postSession } from "../app/api/auth/session/route";
 import { POST as postGenerate } from "../app/api/generate/route";
 import { createSignedToken, verifySignedToken } from "../src/server/auth";
-import { resetRateLimitStateForTests } from "../src/server/request-guard";
+import {
+  checkSlidingWindowLimit,
+  getClientIdentifier,
+  MAX_TRACKED_CLIENTS,
+  resetRateLimitStateForTests,
+} from "../src/server/request-guard";
 
 const TEST_SECRET = "test-super-secret-passphrase-123456";
 const TEST_BASE_URL = "https://mock-llm.internal/v1";
@@ -58,6 +63,16 @@ function createGenerateRequest(
     body: options.body ?? JSON.stringify(VALID_ASK_PAYLOAD),
     signal: options.signal,
   });
+}
+
+interface GlobalRateLimitState {
+  windows: Map<string, number[]>;
+  activeStreams: Map<string, number>;
+  lastPruneAt: number;
+}
+
+function getGlobalRateLimitState(): GlobalRateLimitState {
+  return (globalThis as Record<string, unknown>).__scriptforgeRateLimitState as GlobalRateLimitState;
 }
 
 describe("POST /api/generate security guard & /api/auth/session", () => {
@@ -368,5 +383,178 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     );
     assert.equal(logoutRes.status, 200);
     assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
+  });
+
+  it("caps rate-limit store at MAX_TRACKED_CLIENTS under high-cardinality POST /api/auth/session flood", async () => {
+    const totalClients = 3_500;
+    for (let i = 0; i < totalClients; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": `probe-${i}`,
+          },
+          body: JSON.stringify({ token: "inert-probe-token" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const state = getGlobalRateLimitState();
+    assert.ok(state, "expected global rate-limit state to exist");
+    assert.ok(
+      state.windows.size <= MAX_TRACKED_CLIENTS,
+      `expected windows.size (${state.windows.size}) <= ${MAX_TRACKED_CLIENTS}`,
+    );
+    assert.equal(state.windows.size, MAX_TRACKED_CLIENTS);
+    // Oldest entries were evicted while newest entries remain tracked
+    assert.equal(state.windows.has("auth:probe-0"), false);
+    assert.equal(state.windows.has(`auth:probe-${totalClients - 1}`), true);
+  });
+
+  it("bounds oversized IP headers while preserving normal IPv4, IPv6, and header precedence", async () => {
+    const oversizedIpA = "a".repeat(4096);
+    const oversizedIpB = "b".repeat(4096);
+
+    const res = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": oversizedIpA,
+        },
+        body: JSON.stringify({ token: "inert-probe-token" }),
+      }),
+    );
+    assert.equal(res.status, 401);
+
+    const state = getGlobalRateLimitState();
+    const keys = Array.from(state.windows.keys());
+    assert.equal(keys.length, 1);
+    assert.ok(keys[0].length <= 128, `expected stored key length (${keys[0].length}) <= 128`);
+    assert.ok(keys[0].startsWith("auth:sha256:"));
+
+    // Distinct oversized headers map to distinct bounded identifiers
+    const idA = getClientIdentifier(
+      new Request("https://studio.example.com/api/auth/session", {
+        headers: { "CF-Connecting-IP": oversizedIpA },
+      }),
+    );
+    const idB = getClientIdentifier(
+      new Request("https://studio.example.com/api/auth/session", {
+        headers: { "CF-Connecting-IP": oversizedIpB },
+      }),
+    );
+    assert.notEqual(idA, idB);
+    assert.ok(idA.length <= 128);
+    assert.ok(idB.length <= 128);
+
+    // Normal IPv4, IPv6, precedence, and fallback remain unchanged
+    assert.equal(
+      getClientIdentifier(
+        new Request("https://studio.example.com/api/auth/session", {
+          headers: {
+            "CF-Connecting-IP": "198.51.100.7",
+            "X-Forwarded-For": "203.0.113.1, 10.0.0.1",
+            "X-Real-IP": "192.0.2.9",
+          },
+        }),
+      ),
+      "198.51.100.7",
+    );
+    assert.equal(
+      getClientIdentifier(
+        new Request("https://studio.example.com/api/auth/session", {
+          headers: {
+            "X-Forwarded-For": "2001:db8:85a3::8a2e:370:7334, 10.0.0.1",
+            "X-Real-IP": "192.0.2.9",
+          },
+        }),
+      ),
+      "2001:db8:85a3::8a2e:370:7334",
+    );
+    assert.equal(
+      getClientIdentifier(
+        new Request("https://studio.example.com/api/auth/session", {
+          headers: { "X-Real-IP": "192.0.2.9" },
+        }),
+      ),
+      "192.0.2.9",
+    );
+    assert.equal(
+      getClientIdentifier(new Request("https://studio.example.com/api/auth/session")),
+      "local",
+    );
+  });
+
+  it("refreshes LRU recency on updates, enforces per-client 429 on /api/auth/session, and sweeps expired keys after prune interval", async () => {
+    const baseNow = 1_700_000_000_000;
+    const windowMs = 60_000;
+
+    // Seed hot-key first, then fill up to capacity - 1, then touch hot-key so it becomes MRU
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow).allowed, true);
+    for (let i = 0; i < MAX_TRACKED_CLIENTS - 1; i++) {
+      checkSlidingWindowLimit(`auth:cold-${i}`, 3, windowMs, baseNow);
+    }
+    // Touching auth:hot refreshes its position so adding another key evicts auth:cold-0 instead of auth:hot
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 100).allowed, true);
+    checkSlidingWindowLimit("auth:newcomer", 3, windowMs, baseNow + 200);
+
+    const state = getGlobalRateLimitState();
+    assert.equal(state.windows.size, MAX_TRACKED_CLIENTS);
+    assert.equal(state.windows.has("auth:hot"), true);
+    assert.equal(state.windows.has("auth:cold-0"), false);
+
+    // auth:hot still hits rate limit on its 4th request
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 300).allowed, true);
+    const limited = checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 400);
+    assert.equal(limited.allowed, false);
+
+    // After window expires and prune interval has passed, stale entries are pruned
+    const afterExpiry = baseNow + windowMs + 10_000;
+    assert.equal(checkSlidingWindowLimit("auth:post-expiry", 3, windowMs, afterExpiry).allowed, true);
+    assert.equal(state.windows.size, 1);
+    assert.equal(state.windows.has("auth:post-expiry"), true);
+
+    // Normal per-client 429 enforcement on POST /api/auth/session
+    resetRateLimitStateForTests();
+    assert.equal(state.lastPruneAt, 0);
+    for (let i = 0; i < 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": "198.51.100.42",
+          },
+          body: JSON.stringify({ token: "wrong-token" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+    const blocked = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.42",
+        },
+        body: JSON.stringify({ token: "wrong-token" }),
+      }),
+    );
+    assert.equal(blocked.status, 429);
+    const retryAfter = Number(blocked.headers.get("retry-after"));
+    assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
+    assert.equal(blocked.headers.get("x-ratelimit-limit"), "15");
+    assert.equal(blocked.headers.get("x-ratelimit-remaining"), "0");
   });
 });
