@@ -63,7 +63,8 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { SelectableRowButton, StatusRegion, ToggleChip } from "./a11y-primitives";
+import { SelectableRowButton, StatusRegion } from "./a11y-primitives";
+import { ToggleChip } from "./toggle-chip";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
