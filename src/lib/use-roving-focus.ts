@@ -44,11 +44,14 @@ export function createElementRefRegistry<T extends Element>(): ElementRefRegistr
       return callback;
     },
     prune(validIds: readonly string[]) {
-      if (callbacks.size <= validIds.length) return;
       const keep = new Set(validIds);
       for (const id of callbacks.keys()) {
         if (!keep.has(id)) {
           callbacks.delete(id);
+        }
+      }
+      for (const id of elements.keys()) {
+        if (!keep.has(id)) {
           elements.delete(id);
         }
       }

@@ -85,12 +85,24 @@ export function createEntityPreviewIndex(entities: ScreenplayEntity[]): EntityPr
 }
 
 export function getIndexedEntityTypeStyle(type: string, index: EntityPreviewIndex): TypeVisualStyle {
+  const direct = index.typeStylesByType.get(type);
+  if (direct) return direct;
   const trimmed = type.trim();
   if (trimmed) {
     const style = index.typeStylesByType.get(trimmed);
     if (style) return style;
   }
   return hashEntityTypeStyle(type);
+}
+
+export function getIndexedEntityLabel(
+  source: EntityPreviewIndex | ReadonlyMap<string, ScreenplayEntity>,
+  entityId?: string | null,
+): string {
+  if (!entityId) return "";
+  const entitiesById = "entitiesById" in source ? source.entitiesById : source;
+  const found = entitiesById.get(entityId);
+  return found ? found.name || found.id : entityId;
 }
 
 export function getEntityTypeStyle(type: string, allTypes: string[]): TypeVisualStyle {
@@ -219,15 +231,6 @@ export function getEntityAppearingScenes(screenplay: ScreenplayDocument, entityI
 
 export function getEntityRelations(screenplay: ScreenplayDocument, entityId: string) {
   return screenplay.relations.filter((rel) => rel.from === entityId || rel.to === entityId);
-}
-
-export function getIndexedEntityLabel(
-  entitiesById: ReadonlyMap<string, ScreenplayEntity>,
-  entityId?: string | null,
-): string {
-  if (!entityId) return "";
-  const found = entitiesById.get(entityId);
-  return found ? found.name || found.id : entityId;
 }
 
 export function getEntityLabel(entities: ScreenplayEntity[], entityId?: string | null): string {
