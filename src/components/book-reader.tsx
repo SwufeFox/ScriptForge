@@ -148,7 +148,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
             <div className="byline">{author && <span className="max-w-48 truncate">{author}</span>}<span>{book.words.toLocaleString("zh-CN")} 字</span></div>
           </div>
         </div>
-        <article className="book-type chapter-page" key={current.index} style={{ fontSize: font }}>
+        <article className="book-type chapter-page" key={current.index} style={{ fontSize: `${(font / 16).toFixed(3)}rem` }}>
           <header>
             {heading.number && <p className="section-number">{heading.number}</p>}
             <h1>{heading.name.split(/[\s　]+/).map((x, i) => <span key={i}>{x}</span>)}</h1>
