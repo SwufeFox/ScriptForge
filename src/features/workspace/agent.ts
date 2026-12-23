@@ -274,10 +274,8 @@ export function useAgent(
     publish();
     let reviewed = 0;
     let latestScene: string | undefined;
-    let streamed = false;
     function onEvent(event: AgentStreamEvent) {
       if (ctrl.signal.aborted) return;
-      if (event.type !== "done") streamed = true;
       switch (event.type) {
         case "patch":
           live.push(event);
@@ -388,7 +386,7 @@ export function useAgent(
             updatedText = value;
           }
           record = { ...record, replacement: result.replacement };
-        } else if (!streamed || !current) {
+        } else if (result.screenplay) {
           current = result.screenplay;
         }
         if (current) {

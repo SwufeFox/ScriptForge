@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { RequestValidationError } from "@/server/errors";
-import { GenerationError, generateScreenplay } from "@/server/generate";
+import { GenerationError, generateScreenplay, generateScreenplayStream } from "@/server/generate";
 import { guardGenerateRequest } from "@/server/request-guard";
 import { getRequestLimits } from "@/server/limits";
 import { readJsonBodyWithLimit, readRequest } from "@/server/request-validation";
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
       function send(event: AgentStreamEvent) {
         if (!cancelled.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       }
-      void generateScreenplay(req, { signal, onEvent: send })
+      void generateScreenplayStream(req, { signal, onEvent: send })
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
           const resolved = timeout.isTimedOut() ? timeout.error : error;

@@ -26,6 +26,7 @@ import type {
 } from "../types/screenplay";
 import { GenerationError } from "./errors";
 import type { AgentToolHandler, ResponsesWorldOptions } from "./responses-world";
+import { ensureWritableCollection, markSharedCollections } from "./state-cow";
 
 export interface AgentState {
   rawText: string;
@@ -41,6 +42,8 @@ export interface AgentState {
 export interface AgentRunResult {
   readOnly?: boolean;
   replacement?: string;
+  hasUnsyncedMutation?: boolean;
+  emittedStateDelta?: boolean;
   chapters: SourceChapterInput[];
   entities: ScreenplayEntity[];
   relations: ScreenplayRelation[];
@@ -104,15 +107,24 @@ export function emptyState(req: GenerateRequest): AgentState {
         c.end <= rawText.length,
     ),
   );
-  return {
+  const hasEntities = Boolean(project && Array.isArray(project.entities));
+  const hasRelations = Boolean(project && Array.isArray(project.relations));
+  const hasScenes = Boolean(project && Array.isArray(project.scenes));
+  const state: AgentState = {
     rawText,
     chapters: reuse && indexed ? indexed.map((c) => ({ ...c, content: rawText.slice(c.start, c.end).trim() })) : req.source.chapters,
-    entities: project && Array.isArray(project.entities) ? structuredClone(project.entities) : [],
-    relations: project && Array.isArray(project.relations) ? structuredClone(project.relations) : [],
-    scenes: project && Array.isArray(project.scenes) ? structuredClone(project.scenes) : [],
+    entities: hasEntities ? project!.entities : [],
+    relations: hasRelations ? project!.relations : [],
+    scenes: hasScenes ? project!.scenes : [],
     finished: false,
     summary: "",
   };
+  markSharedCollections(state, {
+    entities: hasEntities,
+    relations: hasRelations,
+    scenes: hasScenes,
+  });
+  return state;
 }
 
 function slugId(name: string): string {
@@ -428,12 +440,15 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
       if (args.content !== undefined && !asString(args.content).trim()) return fail("片段不能为空。");
       if (args.entity_id != null && !state.entities.some(e => e.id === args.entity_id)) return fail("请引用已有实体或标 null。");
       if (args.type !== undefined && !VALID_BEAT_TYPES.includes(args.type as BeatType)) return fail("未知片段类型。");
-      if (args.content !== undefined) beat.content = asString(args.content);
-      if (args.type !== undefined) beat.type = args.type as BeatType;
-      if (args.entity_id !== undefined) beat.entity_id = asString(args.entity_id) || null;
-      if (args.emotion !== undefined) beat.emotion = asString(args.emotion) || null;
-      if (beat.type !== "dialogue" && args.type !== undefined) delete beat.entity_id;
-      return ok({ id: scene.id, beat });
+      const writableScenes = ensureWritableCollection(state, "scenes");
+      const writableScene = writableScenes.find(s => s.id === target.id)!;
+      const writableBeat = writableScene.beats[target.beat!]!;
+      if (args.content !== undefined) writableBeat.content = asString(args.content);
+      if (args.type !== undefined) writableBeat.type = args.type as BeatType;
+      if (args.entity_id !== undefined) writableBeat.entity_id = asString(args.entity_id) || null;
+      if (args.emotion !== undefined) writableBeat.emotion = asString(args.emotion) || null;
+      if (writableBeat.type !== "dialogue" && args.type !== undefined) delete writableBeat.entity_id;
+      return ok({ id: writableScene.id, beat: writableBeat });
     }));
   }
   if (target?.property && (target.kind === "entity" || target.kind === "relation")) {
@@ -443,17 +458,20 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
         value: { type: ["string", "number", "boolean", "array", "object", "null"], description: "仅 set 时填写。字符串 null 是字面文本。" },
       }, required: ["action"],
     }, args => {
-      const object = (target.kind === "entity" ? state.entities : state.relations).find(item => item.id === target.id);
+      const collectionKey = target.kind === "entity" ? "entities" : "relations";
+      const object = (collectionKey === "entities" ? state.entities : state.relations).find(item => item.id === target.id);
       const key = target.property;
       if (!object || !key) return fail("未找到正在编辑的属性。");
       if (args.action === "delete") {
-        delete object.properties?.[key];
-        return ok({ id: object.id, key, status: "已删除属性" });
+        const writableObject = ensureWritableCollection(state, collectionKey).find(item => item.id === target.id)!;
+        delete writableObject.properties?.[key];
+        return ok({ id: writableObject.id, key, status: "已删除属性" });
       }
       if (args.action !== "mark_unknown" && (args.action !== "set" || args.value === undefined)) return fail("请提供属性值，未知时请选择 mark_unknown。");
       const value = args.action === "mark_unknown" ? null : args.value as Properties[string];
-      object.properties = { ...object.properties, [key]: value };
-      return ok({ id: object.id, key, value, status: value === null ? "已保留属性并标记为未知，值为 JSON null" : "已赋值" });
+      const writableObject = ensureWritableCollection(state, collectionKey).find(item => item.id === target.id)!;
+      writableObject.properties = { ...writableObject.properties, [key]: value };
+      return ok({ id: writableObject.id, key, value, status: value === null ? "已保留属性并标记为未知，值为 JSON null" : "已赋值" });
     }));
   }
   return [
@@ -598,9 +616,10 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
         if (!type) return fail("type 不能为空");
         if (!name) return fail("name 不能为空");
         const requestedId = asString(args.id).trim();
+        const entities = ensureWritableCollection(state, "entities");
         const existing =
-          state.entities.find((item) => item.id === requestedId) ??
-          state.entities.find(item => subjectKey(item.type, item.name) === subjectKey(type, name));
+          entities.find((item) => item.id === requestedId) ??
+          entities.find(item => subjectKey(item.type, item.name) === subjectKey(type, name));
         const incomingProperties = asProperties(args.properties);
         if (existing) {
           existing.type = type;
@@ -610,14 +629,14 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
         }
         const entity: ScreenplayEntity = {
           id:
-            requestedId && !state.entities.some((item) => item.id === requestedId)
+            requestedId && !entities.some((item) => item.id === requestedId)
               ? requestedId
-              : uniqueId("ent", name, new Set(state.entities.map(item => item.id))),
+              : uniqueId("ent", name, new Set(entities.map(item => item.id))),
           type,
           name,
           properties: incomingProperties,
         };
-        state.entities.push(entity);
+        entities.push(entity);
         return ok({ entity });
       },
     ),
@@ -658,9 +677,10 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
         if (!state.entities.some((item) => item.id === from)) return fail(`from 引用了不存在的实体 ${from}`);
         if (!state.entities.some((item) => item.id === to)) return fail(`to 引用了不存在的实体 ${to}`);
         const requestedId = asString(args.id).trim();
+        const relations = ensureWritableCollection(state, "relations");
         const existing =
-          state.relations.find((item) => item.id === requestedId) ??
-          state.relations.find((item) => item.from === from && item.type === type && item.to === to);
+          relations.find((item) => item.id === requestedId) ??
+          relations.find((item) => item.from === from && item.type === type && item.to === to);
         const incomingProperties = asProperties(args.properties);
         if (existing) {
           existing.from = from;
@@ -669,10 +689,10 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
           existing.properties = { ...(existing.properties ?? {}), ...incomingProperties };
           return ok({ relation: existing });
         }
-        const existingIds = new Set(state.relations.map((item) => item.id));
+        const existingIds = new Set(relations.map((item) => item.id));
         const relation: ScreenplayRelation = {
           id:
-            requestedId && !state.relations.some((item) => item.id === requestedId)
+            requestedId && !relations.some((item) => item.id === requestedId)
               ? requestedId
               : uniqueId("rel", type, existingIds),
           from,
@@ -680,7 +700,7 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
           to,
           ...(Object.keys(incomingProperties).length > 0 ? { properties: incomingProperties } : {}),
         };
-        state.relations.push(relation);
+        relations.push(relation);
         return ok({ relation });
       },
     ),
@@ -787,17 +807,19 @@ export function buildTools(state: AgentState, requireCoverage: boolean, req: Gen
             open_questions: notesArg.open_questions == null ? notesArg.open_questions : asStringArray(notesArg.open_questions),
           },
         };
-        if (existing) {
-          Object.assign(existing, scene);
+        const scenes = ensureWritableCollection(state, "scenes");
+        const writableExisting = existing ? scenes.find((item) => item.id === existing.id) : undefined;
+        if (writableExisting) {
+          Object.assign(writableExisting, scene);
         } else {
           let sceneId = scene.id;
-          let suffix = state.scenes.length + 1;
-          while (state.scenes.some((item) => item.id === sceneId)) {
+          let suffix = scenes.length + 1;
+          while (scenes.some((item) => item.id === sceneId)) {
             suffix++;
             sceneId = `scene_${String(suffix).padStart(3, "0")}`;
           }
           scene.id = sceneId;
-          state.scenes.push(scene);
+          scenes.push(scene);
         }
         for (const index of indexes) {
           const chapter = findChapter(index);
@@ -1089,6 +1111,7 @@ export function createAgentActivity(
   getTurn: () => number,
   emit?: (event: AgentStreamEvent) => void,
   onMutate?: (callName: string) => void,
+  onUnsyncedMutation?: (callName: string) => void,
 ): Pick<ResponsesWorldOptions, "onToolStart" | "onToolEnd" | "onStream"> {
   return {
     onStream: emit,
@@ -1107,7 +1130,11 @@ export function createAgentActivity(
         onMutate?.(call.name);
         if (emit && call.name !== "replace_selection") {
           const mutation = buildMutationDelta(call.name, call.arguments, id, state, req);
-          if (mutation) emit({ type: "mutation", mutation, touched: { kind, id } });
+          if (mutation) {
+            emit({ type: "mutation", mutation, touched: { kind, id } });
+          } else {
+            onUnsyncedMutation?.(call.name);
+          }
         }
       }
     },
@@ -1139,9 +1166,9 @@ export function buildScreenplayDocument(
       ...(req.adaptation.audience ? { audience: req.adaptation.audience } : {}),
       ...(notes !== undefined ? { notes } : {}),
     },
-    entities: structuredClone(draft.entities),
-    relations: structuredClone(draft.relations),
-    scenes: structuredClone(draft.scenes),
+    entities: draft.entities,
+    relations: draft.relations,
+    scenes: draft.scenes,
   };
 }
 
@@ -1168,19 +1195,37 @@ export async function runScreenplayAgent(
   const automatic = req.mode === "auto";
   const editing = automatic || req.mode === "edit" || Boolean(req.project && req.instruction?.trim());
   const tools = buildTools(state, !editing, req);
-  const emit = options.onEvent;
+  let emittedStateDelta = false;
+  let hasUnsyncedMutation = false;
+  const emit = options.onEvent
+    ? (event: AgentStreamEvent) => {
+        if (event.type === "mutation" || event.type === "draft" || event.type === "state") {
+          emittedStateDelta = true;
+        }
+        options.onEvent!(event);
+      }
+    : undefined;
   const readers = tools.filter(t => !MUTATING_TOOLS[t.info.name] && t.info.name !== "finish");
   const focused = tools.find(tool => ["edit_beat", "set_property", "replace_selection"].includes(tool.info.name));
   let turn = 0;
   let mutated = false;
   let otherMutated = false;
-  const activity = createAgentActivity(state, req, () => turn, emit, callName => {
-    mutated = true;
-    if (callName !== focused?.info.name) {
-      otherMutated = true;
-      if (automatic) state.finished = false;
-    }
-  });
+  const activity = createAgentActivity(
+    state,
+    req,
+    () => turn,
+    emit,
+    callName => {
+      mutated = true;
+      if (callName !== focused?.info.name) {
+        otherMutated = true;
+        if (automatic) state.finished = false;
+      }
+    },
+    () => {
+      hasUnsyncedMutation = true;
+    },
+  );
   if (req.mode === "ask") {
     const trace = await runSession({
       ...modelSettings(), ...activity, handlers: readers, signal: options.signal, fuelBudget,
@@ -1275,13 +1320,13 @@ export async function runScreenplayAgent(
       trace.turns += draftTrace.turns;
       trace.toolCalls += draftTrace.toolCalls;
       trace.summary = draftTrace.summary;
-      return { ...state, trace };
+      return { ...state, trace, emittedStateDelta, hasUnsyncedMutation };
     }
     if (!mutated) {
-      return { ...state, trace: { ...trace, summary: state.summary || trace.summary }, readOnly: true };
+      return { ...state, trace: { ...trace, summary: state.summary || trace.summary }, readOnly: true, emittedStateDelta, hasUnsyncedMutation };
     }
     trace.summary = state.summary;
-    return { ...state, trace };
+    return { ...state, trace, emittedStateDelta, hasUnsyncedMutation };
   }
   const adapt = !editing;
   const localEdit = Boolean(focused);
@@ -1318,5 +1363,5 @@ export async function runScreenplayAgent(
     });
     trace.summary = state.summary;
   }
-  return { ...state, trace };
+  return { ...state, trace, emittedStateDelta, hasUnsyncedMutation };
 }

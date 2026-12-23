@@ -77,6 +77,13 @@ export interface GenerateResponse {
   readOnly?: boolean;
 }
 
+export interface StreamDoneResponse {
+  screenplay?: ScreenplayDocument;
+  agent: AgentTrace;
+  replacement?: string;
+  readOnly?: boolean;
+}
+
 export interface TouchedTarget {
   kind: "chapter" | "entity" | "relation" | "scene";
   id?: string;
@@ -129,5 +136,5 @@ export type AgentStreamEvent =
   | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string; excerpt?: string }
   | { type: "mutation"; mutation: ScreenplayMutation; touched?: TouchedTarget }
   | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
-  | { type: "done"; response: GenerateResponse }
+  | { type: "done"; response: StreamDoneResponse }
   | { type: "error"; message: string };
