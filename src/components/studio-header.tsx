@@ -41,11 +41,11 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
   const dark = resolvedTheme === "dark";
   return <header className="studio-bar">
     <div className="flex min-w-0 items-center gap-3">
-      <span className="wordmark" translate="no" aria-label="ScriptForge">
+      <span className="wordmark" translate="no">
         <svg aria-hidden="true" fill="currentColor" viewBox="0 0 40 34" width="36" height="32">
           <path d="M1 12 25 1h12l-9 6H17L1 15zM1 17l17-8h12L13 20H1zm2 5h13L39 10v8L15 33H3l14-9H3z" />
         </svg>
-        <span className={title ? "hidden xl:inline" : ""}>ScriptForge</span>
+        <span className={title ? "sr-only xl:not-sr-only" : ""}>ScriptForge</span>
       </span>
       {title && <span className="truncate border-s border-border-strong ps-3 text-sm font-medium" title={title}>{title}</span>}
     </div>

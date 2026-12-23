@@ -1094,9 +1094,14 @@ export function StoryGraph({
                         </Button>
                       }
                     />
-                    <span className="w-10 text-center font-mono text-xs text-foreground-muted">
-                      {Math.round(zoom * 100)}%
-                    </span>
+                    <StatusRegion
+                      as="span"
+                      srPrefix="画布缩放 "
+                      debounceMs={150}
+                      className="w-10 text-center font-mono text-xs text-foreground-muted"
+                    >
+                      {`${Math.round(zoom * 100)}%`}
+                    </StatusRegion>
                     <ToolbarButton
                       aria-label="放大"
                       onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
@@ -1352,9 +1357,14 @@ export function StoryGraph({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-foreground-muted">节点位置</span>
-                        <span className="font-mono text-xs text-foreground-muted">
-                          X {Math.round(positions[selectedEntity.id].x)} · Y {Math.round(positions[selectedEntity.id].y)}
-                        </span>
+                        <StatusRegion
+                          as="span"
+                          srPrefix="节点位置 "
+                          debounceMs={150}
+                          className="font-mono text-xs text-foreground-muted"
+                        >
+                          {`X ${Math.round(positions[selectedEntity.id].x)} · Y ${Math.round(positions[selectedEntity.id].y)}`}
+                        </StatusRegion>
                       </div>
                       <Toolbar
                         aria-label="微调节点位置"

@@ -43,6 +43,7 @@ import type {
 } from "../types/screenplay";
 import { EntityPreview } from "./entity-preview";
 import { DirectEdit, useDirection } from "./direct-edit";
+import { StatusBadge } from "./a11y-primitives";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 import { Toggle } from "@appica/ui-react/toggle";
 import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
@@ -389,9 +390,7 @@ export function ScriptStudio({
                       type="button"
                     >
                       <span className="mt-0.5 flex items-center gap-1 font-mono text-xs text-foreground-muted">
-                        {isLive ? (
-                          <span className="size-1.5 rounded-full bg-primary" />
-                        ) : null}
+                        {isLive ? <StatusBadge label="已更新" shortLabel="新" /> : null}
                         {String(index + 1).padStart(2, "0")}
                       </span>
                       <span className="min-w-0 flex-1">
