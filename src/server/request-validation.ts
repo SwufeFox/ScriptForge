@@ -287,15 +287,16 @@ function validateContext(context: unknown, limits: RequestLimits): void {
   }
 }
 
-export async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promise<unknown> {
+export async function readJsonBodyWithLimit(
+  request: Request,
+  maxBytes: number,
+  tooLargeMessage = `请求体过大，单次请求不能超过 ${formatByteLimit(maxBytes)}，请分批改编。`,
+): Promise<unknown> {
   const contentLengthHeader = request.headers.get("content-length");
   if (contentLengthHeader !== null) {
     const declaredBytes = Number(contentLengthHeader);
     if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      throw new GenerationError(
-        `请求体过大，单次请求不能超过 ${formatByteLimit(maxBytes)}，请分批改编。`,
-        413,
-      );
+      throw new GenerationError(tooLargeMessage, 413);
     }
   }
 
@@ -314,10 +315,7 @@ export async function readJsonBodyWithLimit(request: Request, maxBytes: number):
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new GenerationError(
-          `请求体过大，单次请求不能超过 ${formatByteLimit(maxBytes)}，请分批改编。`,
-          413,
-        );
+        throw new GenerationError(tooLargeMessage, 413);
       }
       chunks.push(value);
     }
