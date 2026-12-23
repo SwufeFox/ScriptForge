@@ -8,6 +8,7 @@ import type { AgentToolHandler, ResponsesWorldOptions } from "./responses-world"
 import { createFuelBudget, modelSettings, runSession, type FuelBudget } from "./agent-session";
 import { GenerationError, InterruptedResponse } from "./errors";
 import { getRequestLimits } from "./limits";
+import { cloneCollectionIfShared, ensureWritableCollection } from "./state-cow";
 
 type Project = Pick<ScreenplayDocument, "entities" | "relations" | "scenes">;
 interface SceneDraft {
@@ -81,9 +82,16 @@ function passages(chapters: SourceChapterInput[], size: number) {
 
 // The model names subjects, while the project owns identity and cross-chapter references.
 function sceneWriter(project: Project, chapters: SourceChapterInput[]) {
-  const entities = new Map(project.entities.map(e => [subjectKey(e.type, e.name), e]));
+  let entities = new Map(project.entities.map(e => [subjectKey(e.type, e.name), e]));
   const relations = new Set(project.relations.map(r => JSON.stringify([r.from, r.type, r.to])));
   const ids = new Set([...project.entities, ...project.relations, ...project.scenes].map(item => item.id));
+  function ensureEntitiesWritable() {
+    if (cloneCollectionIfShared(project, "entities")) {
+      entities = new Map(project.entities.map(e => [subjectKey(e.type, e.name), e]));
+      return true;
+    }
+    return false;
+  }
   function unique(base: string) {
     let id = base;
     for (let n = 2; ids.has(id); n++) id = `${base}_${n}`;
@@ -124,11 +132,15 @@ function sceneWriter(project: Project, chapters: SourceChapterInput[]) {
       const key = subjectKey(type, name);
       let entity = entities.get(key);
       if (!entity) {
+        ensureEntitiesWritable();
         entity = { id: unique(`ent_${name}`), type: subjectType(type), name, properties: properties ?? {} };
         entities.set(key, entity);
         changes.entities.push(entity);
         project.entities.push(entity);
       } else if (properties && Object.keys(properties).length) {
+        if (ensureEntitiesWritable()) {
+          entity = entities.get(key)!;
+        }
         Object.assign(entity.properties, properties);
         if (!changes.entities.includes(entity)) changes.entities.push(entity);
       }
@@ -165,8 +177,12 @@ function sceneWriter(project: Project, chapters: SourceChapterInput[]) {
       chapter.review_note = reason;
       remaining.delete(index);
     }
-    project.relations.push(...changes.relations);
-    insertDraftScenes(project.scenes, changes.scenes);
+    if (changes.relations.length) {
+      ensureWritableCollection(project, "relations").push(...changes.relations);
+    }
+    if (changes.scenes.length) {
+      insertDraftScenes(ensureWritableCollection(project, "scenes"), changes.scenes);
+    }
     return { changes, deferred };
   };
 }
