@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { BorderBeam } from "@appica/ui-react/border-beam";
 import { Button } from "@appica/ui-react/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
@@ -16,7 +16,7 @@ import type { ConversationTurn } from "../features/workspace/storage";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentRequest } from "../features/workspace/agent";
 import type { LiveOutput } from "../features/workspace/live-output";
-import { historyMatch } from "../lib/history";
+import { formatHistoryTime, historyMatch } from "../lib/history";
 
 interface AgentPanelProps {
   conversation: ConversationTurn[];
@@ -75,7 +75,15 @@ function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "statu
 function Timestamp({ time }: { time?: number }) {
   if (!time) return null;
   const date = new Date(time);
-  return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{date.toLocaleString("zh-CN", { hour12: false })}</time>;
+  return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{formatHistoryTime(date)}</time>;
+}
+
+function RunningTurnOutput({ live, status, onUpdate }: { live: LiveOutput; status: string; onUpdate: () => void }) {
+  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  useEffect(() => {
+    onUpdate();
+  }, [answer, description, edit, onUpdate]);
+  return <p>{answer || edit?.text || description || status}</p>;
 }
 
 function Changes({ revision, searching }: { revision: Revision; searching: boolean }) {
@@ -97,18 +105,29 @@ interface HistoryProps extends AgentPanelProps {
 }
 
 function History({ conversation, revisions, doc, live, status, setOpen, historyPanelId, historyRef, onDismiss, onReedit, undoTurn, undo, inspect }: HistoryProps) {
-  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
   const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
   const [query, setQuery] = useState("");
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const search = query.trim().toLowerCase();
-  const turns = conversation.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
-  const edits = revisions.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
-  const scenes = new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined);
-  useEffect(() => {
+  const turns = useMemo(
+    () => conversation.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []),
+    [conversation, search],
+  );
+  const edits = useMemo(
+    () => revisions.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []),
+    [revisions, search],
+  );
+  const scenes = useMemo(
+    () => new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined),
+    [tab, doc?.scenes],
+  );
+  const scrollToBottom = useCallback(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [tab, search, conversation, revisions, answer, description, edit]);
+  }, []);
+  useEffect(() => {
+    scrollToBottom();
+  }, [tab, search, conversation, revisions, scrollToBottom]);
   return <section ref={historyRef} id={historyPanelId} role="dialog" aria-modal="false" aria-label="历史对话与改动" tabIndex={-1} className="agent-history sf-animate-in">
     <Tabs className="flex min-h-0 flex-1 flex-col gap-0" size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
       <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
@@ -132,7 +151,7 @@ function History({ conversation, revisions, doc, live, status, setOpen, historyP
               </li>)}</ol></CollapsibleContent>
             </Collapsible>}
             {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
-            {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
+            {turn.state === "running" && <RunningTurnOutput live={live} status={status} onUpdate={scrollToBottom} />}
             {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
             {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
             {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">

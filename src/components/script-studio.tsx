@@ -14,7 +14,7 @@ import {
 import type { RefObject } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
-import { Field, FieldLabel } from "@appica/ui-react/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { ScrollArea } from "@appica/ui-react/scroll-area";
 import {
@@ -42,7 +42,7 @@ import {
   createEntityPreviewIndex,
   getIndexedEntityLabel,
   nextId,
-  parseChapterList,
+  validateChapterList,
   type EntityPreviewIndex,
 } from "../lib/screenplay-helpers";
 import type { LiveOutput } from "../features/workspace/live-output";
@@ -690,6 +690,37 @@ const SceneFormView = memo(function SceneFormView({
     [onUpdateScene, sceneId],
   );
 
+  const savedChaptersText = scene.source_chapters.join(", ");
+  const [chapterDraft, setChapterDraft] = useState(savedChaptersText);
+  const [chapterError, setChapterError] = useState("");
+
+  useEffect(() => {
+    setChapterDraft(savedChaptersText);
+    setChapterError("");
+  }, [scene.id, savedChaptersText]);
+
+  const commitChapters = useCallback(
+    (raw: string) => {
+      const result = validateChapterList(raw);
+      if (!result.ok) {
+        setChapterError(result.error);
+        return;
+      }
+      setChapterError("");
+      setChapterDraft(result.chapters.join(", "));
+      if (result.chapters.join(",") === scene.source_chapters.join(",")) return;
+      onUpdateScene(sceneId, (current) => ({
+        ...current,
+        source_chapters: result.chapters,
+        evidence:
+          current.evidence && !result.chapters.includes(current.evidence.chapter_index)
+            ? null
+            : current.evidence,
+      }));
+    },
+    [onUpdateScene, scene.source_chapters, sceneId],
+  );
+
   const titleDraft = useDebouncedDraft(scene.title, commitTitle, { controller: draftController });
   const timeDraft = useDebouncedDraft(scene.slugline.time ?? "", commitTime, { controller: draftController });
   const summaryDraft = useDebouncedDraft(scene.summary ?? "", commitSummary, { controller: draftController });
@@ -719,23 +750,31 @@ const SceneFormView = memo(function SceneFormView({
               value={titleDraft.value}
             />
           </Field>
-          <Field>
+          <Field invalid={Boolean(chapterError)}>
             <FieldLabel>来源章节</FieldLabel>
             <Input
               inputSize="sm"
-              key={scene.source_chapters.join(",")}
-              onBlur={(event) => {
-                const indexes = parseChapterList(event.target.value);
-                if (indexes.join(",") === scene.source_chapters.join(",")) return;
-                onUpdateScene(sceneId, (current) => ({
-                  ...current,
-                  source_chapters: indexes,
-                  evidence: current.evidence && !indexes.includes(current.evidence.chapter_index) ? null : current.evidence,
-                }));
+              onBlur={(event) => commitChapters(event.target.value)}
+              onChange={(event) => {
+                setChapterDraft(event.target.value);
+                if (chapterError) setChapterError("");
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitChapters(event.currentTarget.value);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setChapterDraft(savedChaptersText);
+                  setChapterError("");
+                }
               }}
               placeholder="1, 2"
-              defaultValue={scene.source_chapters.join(", ")}
+              value={chapterDraft}
             />
+            <FieldDescription className="text-xs">逗号分隔正整数，如 1, 2</FieldDescription>
+            <FieldError match={Boolean(chapterError)}>{chapterError}</FieldError>
           </Field>
         </div>
 

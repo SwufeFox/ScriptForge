@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { DELETE as deleteSession, GET as getSession, POST as postSession } from "../app/api/auth/session/route";
 import { POST as postGenerate } from "../app/api/generate/route";
 import { createSignedToken, verifySignedToken } from "../src/server/auth";
-import { resetRateLimitStateForTests } from "../src/server/request-guard";
+import {
+  checkSlidingWindowLimit,
+  getClientIdentifier,
+  getTrackedWindowCountForTests,
+  guardGenerateRequest,
+  MAX_TRACKED_CLIENTS,
+  resetRateLimitStateForTests,
+} from "../src/server/request-guard";
 
 const TEST_SECRET = "test-super-secret-passphrase-123456";
 const TEST_BASE_URL = "https://mock-llm.internal/v1";
@@ -60,6 +67,16 @@ function createGenerateRequest(
   });
 }
 
+interface GlobalRateLimitState {
+  windows: Map<string, number[]>;
+  activeStreams: Map<string, number>;
+  lastPruneAt: number;
+}
+
+function getGlobalRateLimitState(): GlobalRateLimitState {
+  return (globalThis as Record<string, unknown>).__scriptforgeRateLimitState as GlobalRateLimitState;
+}
+
 describe("POST /api/generate security guard & /api/auth/session", () => {
   const originalFetch = globalThis.fetch;
   const savedEnv: Record<string, string | undefined> = {};
@@ -69,11 +86,15 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     outboundCalls = 0;
     resetRateLimitStateForTests();
     for (const key of [
+      "NODE_ENV",
       "SCRIPTFORGE_AUTH_SECRET",
       "SCRIPTFORGE_ALLOWED_ORIGINS",
+      "SCRIPTFORGE_TRUST_PROXY",
       "SCRIPTFORGE_RATE_LIMIT_MAX",
       "SCRIPTFORGE_RATE_LIMIT_WINDOW_MS",
       "SCRIPTFORGE_MAX_CONCURRENT_STREAMS",
+      "SCRIPTFORGE_TRUSTED_PROXY",
+      "SCRIPTFORGE_TRUSTED_PROXY_HOPS",
       "OPENAI_BASE_URL",
       "OPENAI_MODEL",
       "OPENAI_API_KEY",
@@ -83,9 +104,12 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
 
     process.env.SCRIPTFORGE_AUTH_SECRET = TEST_SECRET;
     process.env.SCRIPTFORGE_ALLOWED_ORIGINS = "https://studio.example.com";
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
     process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "20";
     process.env.SCRIPTFORGE_RATE_LIMIT_WINDOW_MS = "60000";
     process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "2";
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY;
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS;
     process.env.OPENAI_BASE_URL = TEST_BASE_URL;
     process.env.OPENAI_MODEL = "mock-model";
     process.env.OPENAI_API_KEY = "sk-test-never-leak";
@@ -368,5 +392,709 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     );
     assert.equal(logoutRes.status, 200);
     assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
+  });
+
+  it("keeps Secure flag on https:// session cookies even when X-Forwarded-Proto includes http", async () => {
+    for (const trustProxy of [undefined, "true"]) {
+      if (trustProxy === undefined) delete process.env.SCRIPTFORGE_TRUST_PROXY;
+      else process.env.SCRIPTFORGE_TRUST_PROXY = trustProxy;
+
+      for (const forwardedProto of ["http", "http, https"]) {
+        const loginRes = await postSession(
+          new Request("https://studio.example.com/api/auth/session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Origin: "https://studio.example.com",
+              "Sec-Fetch-Site": "same-origin",
+              "X-Forwarded-Proto": forwardedProto,
+            },
+            body: JSON.stringify({ token: TEST_SECRET }),
+          }),
+        );
+        assert.equal(loginRes.status, 200);
+        const loginCookie = loginRes.headers.get("set-cookie") ?? "";
+        assert.ok(loginCookie.includes("; Secure"), `Expected Secure on POST cookie (${forwardedProto})`);
+
+        const logoutRes = await deleteSession(
+          new Request("https://studio.example.com/api/auth/session", {
+            method: "DELETE",
+            headers: {
+              Origin: "https://studio.example.com",
+              "Sec-Fetch-Site": "same-origin",
+              "X-Forwarded-Proto": forwardedProto,
+            },
+          }),
+        );
+        assert.equal(logoutRes.status, 200);
+        const logoutCookie = logoutRes.headers.get("set-cookie") ?? "";
+        assert.ok(logoutCookie.includes("; Secure"), `Expected Secure on DELETE cookie (${forwardedProto})`);
+      }
+    }
+  });
+
+  it("rejects forged Origin with X-Forwarded-Host/Proto when SCRIPTFORGE_ALLOWED_ORIGINS is unset", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
+    const token = await createSignedToken(TEST_SECRET);
+
+    const forgedHeaders = {
+      "Content-Type": "application/json",
+      Origin: "https://untrusted.example",
+      "X-Forwarded-Host": "untrusted.example",
+      "X-Forwarded-Proto": "https",
+    };
+
+    const loginRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: forgedHeaders,
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(loginRes.status, 403);
+
+    const logoutRes = await deleteSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "DELETE",
+        headers: {
+          Origin: "https://untrusted.example",
+          "X-Forwarded-Host": "untrusted.example",
+          "X-Forwarded-Proto": "https",
+        },
+      }),
+    );
+    assert.equal(logoutRes.status, 403);
+
+    const generateRes = await postGenerate(
+      createGenerateRequest({
+        url: "http://127.0.0.1:3000/api/generate",
+        headers: {
+          ...forgedHeaders,
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+    );
+    assert.equal(generateRes.status, 403);
+    assert.equal(outboundCalls, 0);
+  });
+
+  it("uses rightmost forwarded headers only when SCRIPTFORGE_TRUST_PROXY=true", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    process.env.SCRIPTFORGE_TRUST_PROXY = "true";
+
+    // Spoofed leftmost hop is rejected
+    const spoofedRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example",
+          "X-Forwarded-Host": "evil.example, proxy.example.com",
+          "X-Forwarded-Proto": "http, https",
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(spoofedRes.status, 403);
+
+    // Rightmost proxy-appended hop is trusted for origin and Secure cookie
+    const trustedRes = await postSession(
+      new Request("http://127.0.0.1:3000/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://proxy.example.com",
+          "X-Forwarded-Host": "evil.example, proxy.example.com",
+          "X-Forwarded-Proto": "http, https",
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(trustedRes.status, 200);
+    const setCookie = trustedRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes("; Secure"));
+  });
+
+  it("keeps Secure flag on non-localhost production hosts even when X-Forwarded-Proto is http", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+
+    for (const trustProxy of [undefined, "true"]) {
+      if (trustProxy === undefined) delete process.env.SCRIPTFORGE_TRUST_PROXY;
+      else process.env.SCRIPTFORGE_TRUST_PROXY = trustProxy;
+
+      const res = await postSession(
+        new Request("http://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "X-Forwarded-Proto": "http",
+          },
+          body: JSON.stringify({ token: TEST_SECRET }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      assert.ok(setCookie.includes("; Secure"), `Expected Secure in production (trustProxy=${trustProxy})`);
+    }
+  });
+
+  it("preserves non-Secure cookies on local HTTP dev hosts when trusted proxy is disabled", async () => {
+    delete process.env.SCRIPTFORGE_ALLOWED_ORIGINS;
+    delete process.env.SCRIPTFORGE_TRUST_PROXY;
+    (process.env as Record<string, string | undefined>).NODE_ENV = "development";
+
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"]) {
+      const res = await postSession(
+        new Request(`${origin}/api/auth/session`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: origin,
+            "Sec-Fetch-Site": "same-origin",
+            "X-Forwarded-Proto": "https",
+          },
+          body: JSON.stringify({ token: TEST_SECRET }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      assert.ok(!setCookie.includes("; Secure"), `Did not expect Secure cookie on ${origin}`);
+    }
+  });
+
+  it("caps rate-limit store at MAX_TRACKED_CLIENTS under high-cardinality POST /api/auth/session flood", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+    const totalClients = 3_500;
+    for (let i = 0; i < totalClients; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": `probe-${i}`,
+          },
+          body: JSON.stringify({ token: "inert-probe-token" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const state = getGlobalRateLimitState();
+    assert.ok(state, "expected global rate-limit state to exist");
+    assert.ok(
+      state.windows.size <= MAX_TRACKED_CLIENTS,
+      `expected windows.size (${state.windows.size}) <= ${MAX_TRACKED_CLIENTS}`,
+    );
+    assert.equal(state.windows.size, MAX_TRACKED_CLIENTS);
+    // Oldest entries were evicted while newest entries remain tracked
+    assert.equal(state.windows.has("auth:probe-0"), false);
+    assert.equal(state.windows.has(`auth:probe-${totalClients - 1}`), true);
+  });
+
+  it("bounds oversized IP headers with SHA-256 hashing while preserving normal IPv4, IPv6, and trusted proxy rules", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+    const oversizedIpA = "a".repeat(4096);
+    const oversizedIpB = "b".repeat(4096);
+
+    const res = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": oversizedIpA,
+        },
+        body: JSON.stringify({ token: "inert-probe-token" }),
+      }),
+    );
+    assert.equal(res.status, 401);
+
+    const state = getGlobalRateLimitState();
+    const keys = Array.from(state.windows.keys());
+    assert.equal(keys.length, 1);
+    assert.ok(keys[0].length <= 128, `expected stored key length (${keys[0].length}) <= 128`);
+    assert.ok(keys[0].startsWith("auth:sha256:"));
+
+    // Distinct oversized headers map to distinct bounded identifiers
+    const idA = getClientIdentifier(
+      new Request("https://studio.example.com/api/auth/session", {
+        headers: { "CF-Connecting-IP": oversizedIpA },
+      }),
+    );
+    const idB = getClientIdentifier(
+      new Request("https://studio.example.com/api/auth/session", {
+        headers: { "CF-Connecting-IP": oversizedIpB },
+      }),
+    );
+    assert.notEqual(idA, idB);
+    assert.ok(idA.length <= 128);
+    assert.ok(idB.length <= 128);
+
+    // Normal IPv4, IPv6, and fallback under configured proxy modes
+    assert.equal(
+      getClientIdentifier(
+        new Request("https://studio.example.com/api/auth/session", {
+          headers: {
+            "CF-Connecting-IP": "198.51.100.7",
+            "X-Forwarded-For": "203.0.113.1, 10.0.0.1",
+            "X-Real-IP": "192.0.2.9",
+          },
+        }),
+      ),
+      "198.51.100.7",
+    );
+
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "xff";
+    process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS = "2";
+    assert.equal(
+      getClientIdentifier(
+        new Request("https://studio.example.com/api/auth/session", {
+          headers: {
+            "X-Forwarded-For": "2001:db8:85a3::8a2e:370:7334, 10.0.0.1",
+            "X-Real-IP": "192.0.2.9",
+          },
+        }),
+      ),
+      "2001:db8:85a3::8a2e:370:7334",
+    );
+    assert.equal(
+      getClientIdentifier(new Request("https://studio.example.com/api/auth/session")),
+      "local",
+    );
+  });
+
+  it("refreshes LRU recency on updates, enforces per-client 429 on /api/auth/session, and sweeps expired keys after prune interval", async () => {
+    const baseNow = 1_700_000_000_000;
+    const windowMs = 60_000;
+
+    // Seed hot-key first, then fill up to capacity - 1, then touch hot-key so it becomes MRU
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow).allowed, true);
+    for (let i = 0; i < MAX_TRACKED_CLIENTS - 1; i++) {
+      checkSlidingWindowLimit(`auth:cold-${i}`, 3, windowMs, baseNow);
+    }
+    // Touching auth:hot refreshes its position so adding another key evicts auth:cold-0 instead of auth:hot
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 100).allowed, true);
+    checkSlidingWindowLimit("auth:newcomer", 3, windowMs, baseNow + 200);
+
+    const state = getGlobalRateLimitState();
+    assert.equal(state.windows.size, MAX_TRACKED_CLIENTS);
+    assert.equal(state.windows.has("auth:hot"), true);
+    assert.equal(state.windows.has("auth:cold-0"), false);
+
+    // auth:hot still hits rate limit on its 4th request
+    assert.equal(checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 300).allowed, true);
+    const limited = checkSlidingWindowLimit("auth:hot", 3, windowMs, baseNow + 400);
+    assert.equal(limited.allowed, false);
+
+    // After window expires and prune interval has passed, stale entries are pruned
+    const afterExpiry = baseNow + windowMs + 10_000;
+    assert.equal(checkSlidingWindowLimit("auth:post-expiry", 3, windowMs, afterExpiry).allowed, true);
+    assert.equal(state.windows.size, 1);
+    assert.equal(state.windows.has("auth:post-expiry"), true);
+
+    // Normal per-client 429 enforcement on POST /api/auth/session
+    resetRateLimitStateForTests();
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+    assert.equal(state.lastPruneAt, 0);
+    for (let i = 0; i < 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": "198.51.100.42",
+          },
+          body: JSON.stringify({ token: "wrong-token" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+    const blocked = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.42",
+        },
+        body: JSON.stringify({ token: "wrong-token" }),
+      }),
+    );
+    assert.equal(blocked.status, 429);
+    const retryAfter = Number(blocked.headers.get("retry-after"));
+    assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
+    assert.equal(blocked.headers.get("x-ratelimit-limit"), "15");
+    assert.equal(blocked.headers.get("x-ratelimit-remaining"), "0");
+  });
+
+  it("fails closed in default (none) proxy mode and blocks rotating proxy headers on /api/auth/session", async () => {
+    const spoofedReq = new Request("https://studio.example.com/api/auth/session", {
+      method: "POST",
+      headers: {
+        "CF-Connecting-IP": "198.51.100.1",
+        "X-Forwarded-For": "203.0.113.1, 10.0.0.1",
+        "X-Real-IP": "192.0.2.1",
+      },
+    });
+    assert.equal(getClientIdentifier(spoofedReq), "local");
+
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "invalid-mode";
+    assert.equal(getClientIdentifier(spoofedReq), "local");
+    delete process.env.SCRIPTFORGE_TRUSTED_PROXY;
+
+    for (let i = 1; i <= 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": `198.51.100.${10 + i}`,
+            "X-Forwarded-For": `203.0.113.${10 + i}, 10.0.0.1`,
+            "X-Real-IP": `192.0.2.${10 + i}`,
+          },
+          body: JSON.stringify({ token: "wrong-secret" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const blocked = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.99",
+        },
+        body: JSON.stringify({ token: "wrong-secret" }),
+      }),
+    );
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+  });
+
+  it("trusts only CF-Connecting-IP in cloudflare proxy mode and normalizes plus bounds values", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+
+    const cfReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "  2001:DB8::1  ",
+        "X-Forwarded-For": "203.0.113.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(cfReq), "2001:db8::1");
+
+    // Ignores XFF and X-Real-IP when CF-Connecting-IP is absent
+    const noCfReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "203.0.113.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(noCfReq), "local");
+
+    // Bounds overly long header values via SHA-256 hashing
+    const longReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "a".repeat(200),
+      },
+    });
+    const boundedLongId = getClientIdentifier(longReq);
+    assert.ok(boundedLongId.startsWith("sha256:"));
+    assert.ok(boundedLongId.length <= 128);
+
+    // Distinct CF-Connecting-IP clients get isolated login rate-limit buckets
+    for (let i = 0; i < 15; i++) {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+            "CF-Connecting-IP": "198.51.100.1",
+          },
+          body: JSON.stringify({ token: "wrong" }),
+        }),
+      );
+      assert.equal(res.status, 401);
+    }
+
+    const blockedFirstClient = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.1",
+        },
+        body: JSON.stringify({ token: "wrong" }),
+      }),
+    );
+    assert.equal(blockedFirstClient.status, 429);
+
+    const secondClient = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": "198.51.100.2",
+        },
+        body: JSON.stringify({ token: "wrong" }),
+      }),
+    );
+    assert.equal(secondClient.status, 401);
+  });
+
+  it("extracts rightmost untrusted hop in xff mode according to SCRIPTFORGE_TRUSTED_PROXY_HOPS", () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "xff";
+
+    // Default hop count = 1 reads rightmost entry and ignores spoofed leftmost entries
+    const hop1Req = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "198.51.100.99",
+        "X-Real-IP": "192.0.2.99",
+        "X-Forwarded-For": "203.0.113.10, 198.51.100.5",
+      },
+    });
+    assert.equal(getClientIdentifier(hop1Req), "198.51.100.5");
+
+    // Hop count = 2 reads second entry from the right
+    process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS = "2";
+    const hop2Req = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "1.2.3.4, 198.51.100.5, 10.0.0.1",
+      },
+    });
+    assert.equal(getClientIdentifier(hop2Req), "198.51.100.5");
+
+    // Fewer hops than configured falls back to "local"
+    const shortXffReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "X-Forwarded-For": "10.0.0.1",
+      },
+    });
+    assert.equal(getClientIdentifier(shortXffReq), "local");
+
+    // Ignores CF-Connecting-IP and X-Real-IP when XFF is missing
+    const noXffReq = new Request("https://studio.example.com/api/auth/session", {
+      headers: {
+        "CF-Connecting-IP": "198.51.100.5",
+        "X-Real-IP": "192.0.2.5",
+      },
+    });
+    assert.equal(getClientIdentifier(noXffReq), "local");
+  });
+
+  it("keys /api/generate rate limit and concurrency by verified session, ignoring rotating proxy headers", async () => {
+    process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "2";
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "xff";
+    process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS = "1";
+
+    const sessionToken1 = await createSignedToken(TEST_SECRET);
+    const sessionToken2 = await createSignedToken(TEST_SECRET);
+
+    const payload1 = await verifySignedToken(sessionToken1, TEST_SECRET);
+    const payload2 = await verifySignedToken(sessionToken2, TEST_SECRET);
+    assert.ok(payload1?.jti && payload2?.jti && payload1.jti !== payload2.jti);
+
+    // Guard clientKey must not leak raw token or secret
+    const guardCheck = await guardGenerateRequest(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "X-Forwarded-For": "203.0.113.11, 10.0.0.1",
+        },
+      }),
+    );
+    assert.equal(guardCheck.ok, true);
+    if (guardCheck.ok) {
+      assert.ok(!guardCheck.clientKey.includes(sessionToken1));
+      assert.ok(!guardCheck.clientKey.includes(TEST_SECRET));
+      guardCheck.release();
+    }
+
+    // Second request with rotated proxy headers still hits the same session bucket
+    const res2 = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "CF-Connecting-IP": "198.51.100.55",
+          "X-Forwarded-For": "203.0.113.12, 10.0.0.2",
+          "X-Real-IP": "192.0.2.55",
+        },
+      }),
+    );
+    assert.equal(res2.status, 200);
+
+    // Third request on same session is rate limited despite rotated proxy headers
+    const res3 = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken1}`,
+          "CF-Connecting-IP": "198.51.100.77",
+          "X-Forwarded-For": "203.0.113.13, 10.0.0.3",
+          "X-Real-IP": "192.0.2.77",
+        },
+      }),
+    );
+    assert.equal(res3.status, 429);
+
+    // A separate verified session has its own independent rate-limit bucket
+    const otherSessionRes = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${sessionToken2}`,
+          "X-Forwarded-For": "203.0.113.13, 10.0.0.3",
+        },
+      }),
+    );
+    assert.equal(otherSessionRes.status, 200);
+  });
+
+  it("evicts oldest entries in pruneWindows when active keys exceed MAX_TRACKED_CLIENTS", () => {
+    const now = 1_700_000_000_000;
+    const totalKeys = MAX_TRACKED_CLIENTS + 50;
+
+    for (let i = 0; i < totalKeys; i++) {
+      const result = checkSlidingWindowLimit(`client:${i}`, 5, 60_000, now);
+      assert.equal(result.allowed, true);
+    }
+
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+
+    // Oldest key was evicted, so its remaining quota resets to max - 1
+    const evictedKeyResult = checkSlidingWindowLimit("client:0", 5, 60_000, now);
+    assert.equal(evictedKeyResult.allowed, true);
+    if (evictedKeyResult.allowed) {
+      assert.equal(evictedKeyResult.remaining, 4);
+    }
+
+    // Most recent key is still tracked, so its remaining quota reflects the earlier request
+    const recentKeyResult = checkSlidingWindowLimit(`client:${totalKeys - 1}`, 5, 60_000, now);
+    assert.equal(recentKeyResult.allowed, true);
+    if (recentKeyResult.allowed) {
+      assert.equal(recentKeyResult.remaining, 3);
+    }
+
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+  });
+
+  it("rejects oversized POST /api/auth/session bodies via Content-Length and streamed chunks with HTTP 413", async () => {
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: "https://studio.example.com",
+      "Sec-Fetch-Site": "same-origin",
+    };
+
+    // Oversized body with Content-Length (intentionally invalid JSON to prove 413 precedes JSON.parse)
+    const invalidOversized = "{not-valid-json-" + "a".repeat(5000);
+    const contentLengthRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Length": String(Buffer.byteLength(invalidOversized)),
+        },
+        body: invalidOversized,
+      }),
+    );
+    assert.equal(contentLengthRes.status, 413);
+    const contentLengthJson = (await contentLengthRes.json()) as { error: string };
+    assert.match(contentLengthJson.error, /请求体过大/);
+    assert.ok(!contentLengthJson.error.includes("分批改编"));
+
+    // Oversized streamed body without Content-Length (> 4 KiB)
+    const encoder = new TextEncoder();
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"token":"'));
+        controller.enqueue(encoder.encode("a".repeat(5000)));
+        controller.enqueue(encoder.encode('"}'));
+        controller.close();
+      },
+    });
+    const streamedRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: oversizedStream,
+        // @ts-expect-error Node fetch RequestInit supports duplex
+        duplex: "half",
+      }),
+    );
+    assert.equal(streamedRes.status, 413);
+    const streamedJson = (await streamedRes.json()) as { error: string };
+    assert.match(streamedJson.error, /请求体过大/);
+    assert.ok(!streamedJson.error.includes("分批改编"));
+
+    // Malformed and empty JSON bodies return HTTP 400
+    const malformedRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: "{bad-json",
+      }),
+    );
+    assert.equal(malformedRes.status, 400);
+
+    const emptyRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: "",
+      }),
+    );
+    assert.equal(emptyRes.status, 400);
+
+    // Token exceeding 1024 chars within 4 KiB body limit returns HTTP 401
+    const overlongTokenRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ token: "a".repeat(1025) }),
+      }),
+    );
+    assert.equal(overlongTokenRes.status, 401);
+
+    // Valid normal-sized login still succeeds with HTTP 200 and sets sf_session cookie
+    const validRes = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(validRes.status, 200);
+    assert.ok((validRes.headers.get("set-cookie") ?? "").includes("sf_session="));
   });
 });
