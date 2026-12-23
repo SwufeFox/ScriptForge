@@ -9,7 +9,8 @@ import type {
 } from "./screenplay";
 
 export interface SourceChapterInput extends SourceChapter {
-  content: string;
+  content?: string;
+  content_omitted?: boolean;
 }
 
 export type AgentTarget = {
@@ -136,5 +137,6 @@ export type AgentStreamEvent =
   | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string; excerpt?: string }
   | { type: "mutation"; mutation: ScreenplayMutation; touched?: TouchedTarget }
   | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
+  | { type: "need_source"; chapter_indexes: number[] | "all"; reason?: string }
   | { type: "done"; response: StreamDoneResponse }
   | { type: "error"; message: string };
