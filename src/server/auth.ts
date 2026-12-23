@@ -7,6 +7,7 @@ export interface SessionPayload {
   sub: string;
   iat: number;
   exp: number;
+  jti?: string;
 }
 
 const encoder = new TextEncoder();
@@ -81,14 +82,30 @@ export async function verifyRawSecret(candidate: string, secret: string): Promis
   return constantTimeEqual(new Uint8Array(candidateHash), new Uint8Array(secretHash));
 }
 
+function toHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+async function computeSessionId(payload: SessionPayload, rawToken: string): Promise<string> {
+  const input = payload.jti ? `jti:${payload.sub}\0${payload.jti}` : `tok:${rawToken}`;
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(input));
+  return toHex(new Uint8Array(digest)).slice(0, 32);
+}
+
 export async function createSignedToken(
   secret: string,
-  options: { sub?: string; ttlSeconds?: number; nowMs?: number } = {},
+  options: { sub?: string; jti?: string; ttlSeconds?: number; nowMs?: number } = {},
 ): Promise<string> {
   const nowSec = Math.floor((options.nowMs ?? Date.now()) / 1000);
   const ttl = options.ttlSeconds ?? getSessionTtlSeconds();
+  const jti = options.jti?.trim() || crypto.randomUUID();
   const payload: SessionPayload = {
     sub: options.sub ?? "studio",
+    jti,
     iat: nowSec,
     exp: nowSec + ttl,
   };
@@ -126,11 +143,21 @@ export async function verifySignedToken(
     ) {
       return null;
     }
+    if (
+      parsed.jti !== undefined &&
+      (typeof parsed.jti !== "string" || parsed.jti.trim().length === 0 || parsed.jti.length > 128)
+    ) {
+      return null;
+    }
     const nowSec = Math.floor(nowMs / 1000);
     if (parsed.exp <= nowSec || parsed.iat > nowSec + CLOCK_SKEW_SEC) {
       return null;
     }
-    return { sub: parsed.sub, iat: parsed.iat, exp: parsed.exp };
+    const result: SessionPayload = { sub: parsed.sub, iat: parsed.iat, exp: parsed.exp };
+    if (parsed.jti !== undefined) {
+      result.jti = parsed.jti;
+    }
+    return result;
   } catch {
     return null;
   }
@@ -168,34 +195,69 @@ export async function authenticateRequest(
   request: Request,
   secret: string,
   nowMs = Date.now(),
-): Promise<{ payload: SessionPayload; method: "bearer" | "cookie" } | null> {
+): Promise<{ payload: SessionPayload; method: "bearer" | "cookie"; sessionId: string } | null> {
   const bearer = extractBearerToken(request);
   if (bearer) {
     const payload = await verifySignedToken(bearer, secret, nowMs);
-    if (payload) return { payload, method: "bearer" };
+    if (payload) {
+      const sessionId = await computeSessionId(payload, bearer);
+      return { payload, method: "bearer", sessionId };
+    }
   }
 
   const cookie = extractSessionCookie(request);
   if (cookie) {
     const payload = await verifySignedToken(cookie, secret, nowMs);
-    if (payload) return { payload, method: "cookie" };
+    if (payload) {
+      const sessionId = await computeSessionId(payload, cookie);
+      return { payload, method: "cookie", sessionId };
+    }
   }
 
   return null;
 }
 
+export function isTrustedProxyEnabled(): boolean {
+  const value = process.env.SCRIPTFORGE_TRUST_PROXY?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
+
+export function getRightmostHeaderValue(headerValue: string | null): string | null {
+  if (!headerValue) return null;
+  const parts = headerValue
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : null;
+}
+
 function isSecureCookieContext(request: Request): boolean {
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  if (forwardedProto === "https") return true;
-  if (forwardedProto === "http") return false;
+  let isLocalhost = false;
   try {
     const url = new URL(request.url);
     if (url.protocol === "https:") return true;
-    const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
-    return process.env.NODE_ENV === "production" && !isLocalhost;
+    isLocalhost =
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "::1" ||
+      url.hostname === "[::1]";
   } catch {
     return process.env.NODE_ENV === "production";
   }
+
+  if (process.env.NODE_ENV === "production" && !isLocalhost) {
+    return true;
+  }
+
+  if (isTrustedProxyEnabled()) {
+    const forwardedProto = getRightmostHeaderValue(
+      request.headers.get("x-forwarded-proto"),
+    )?.toLowerCase();
+    if (forwardedProto === "https") return true;
+    if (forwardedProto === "http") return false;
+  }
+
+  return false;
 }
 
 export function buildSessionCookieHeader(

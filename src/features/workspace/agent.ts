@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
 import { isNeedSourceError, streamScreenplay } from "../../lib/http";
-import type { AgentStreamEvent, GenerateRequest, GenerateResponse, ScreenplayMutation, TouchedTarget } from "../../types/api";
+import type { AgentStreamEvent, GenerateRequest, ScreenplayMutation, StreamDoneResponse, TouchedTarget } from "../../types/api";
 import type { Properties, ScreenplayDocument } from "../../types/screenplay";
 import { screenplayToToml, tomlToScreenplay } from "../../lib/formats";
 import { parseManuscript, type Manuscript } from "../../lib/manuscript";
@@ -208,7 +208,7 @@ export async function runStreamWithHydration(
     onRetry?: (nextPayload: GenerateRequest, chapterIndexes: number[] | "all") => void;
     streamFn?: typeof streamScreenplay;
   },
-): Promise<{ result: GenerateResponse; payload: GenerateRequest; retried: boolean }> {
+): Promise<{ result: StreamDoneResponse; payload: GenerateRequest; retried: boolean }> {
   const stream = options.streamFn ?? streamScreenplay;
   let activePayload = initialPayload;
   let retried = false;
@@ -328,11 +328,9 @@ export function useAgent(
     let activePayload = payload;
     let reviewed = 0;
     let latestScene: string | undefined;
-    let streamed = false;
     let hasMutated = false;
     function onEvent(event: AgentStreamEvent) {
       if (ctrl.signal.aborted) return;
-      if (event.type !== "done") streamed = true;
       switch (event.type) {
         case "patch":
           live.push(event);
@@ -418,7 +416,6 @@ export function useAgent(
         hasMutated: () => hasMutated,
         onRetry(nextPayload) {
           activePayload = nextPayload;
-          streamed = false;
           reviewed = 0;
           latestScene = undefined;
           record = { ...record, actions: [], sceneIds: [] };
@@ -464,7 +461,7 @@ export function useAgent(
             updatedText = value;
           }
           record = { ...record, replacement: result.replacement };
-        } else if (!streamed || !current) {
+        } else if (result.screenplay) {
           current = result.screenplay;
         }
         if (current) {

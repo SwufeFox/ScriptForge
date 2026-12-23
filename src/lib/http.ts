@@ -1,4 +1,4 @@
-import type { AgentStreamEvent, GenerateRequest, GenerateResponse } from "../types/api";
+import type { AgentStreamEvent, GenerateRequest, GenerateResponse, StreamDoneResponse } from "../types/api";
 
 export type HttpErrorCode =
   | "unauthorized"
@@ -168,7 +168,7 @@ export async function streamScreenplay(
     signal?: AbortSignal;
     onEvent?: (event: AgentStreamEvent) => void;
   } = {},
-): Promise<GenerateResponse> {
+): Promise<StreamDoneResponse> {
   const response = await fetch("/api/generate", {
     method: "POST",
     credentials: "same-origin",
@@ -197,7 +197,7 @@ export async function streamScreenplay(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let finalResponse: GenerateResponse | null = null;
+  let finalResponse: StreamDoneResponse | null = null;
 
   const flushChunk = (rawBlock: string) => {
     const lines = rawBlock.split(/\r?\n/);

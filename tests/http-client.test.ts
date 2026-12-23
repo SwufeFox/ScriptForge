@@ -110,4 +110,34 @@ describe("src/lib/http.ts client error handling and SSE streaming", () => {
     assert.equal(result.readOnly, true);
     assert.equal(result.agent.summary, "流式回答完成");
   });
+
+  it("accepts SSE done events without a screenplay field cleanly", async () => {
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const doneEvent = {
+          type: "done",
+          response: {
+            agent: { turns: 1, toolCalls: 0, summary: "精简完成事件" },
+            readOnly: true,
+          },
+        };
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(doneEvent)}\n\n`));
+        controller.close();
+      },
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(sseBody, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      })) as typeof fetch;
+
+    const events: unknown[] = [];
+    const result = await streamScreenplay(SAMPLE_REQUEST, { onEvent: (event) => events.push(event) });
+    assert.equal(result.screenplay, undefined);
+    assert.equal(result.readOnly, true);
+    assert.equal(result.agent.summary, "精简完成事件");
+    assert.equal(events.length, 1);
+  });
 });
