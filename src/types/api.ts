@@ -100,10 +100,10 @@ export interface BeatPreview {
 }
 
 export type ComponentPatch =
-  | { component: "activity"; description: string }
-  | { component: "scene"; index: number; fields: ScenePreview }
-  | { component: "beat"; scene: number; index: number; fields: BeatPreview }
-  | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string };
+  | { component: "activity"; description: string; append?: true }
+  | { component: "scene"; index: number; fields: ScenePreview; append?: true }
+  | { component: "beat"; scene: number; index: number; fields: BeatPreview; append?: true }
+  | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string; append?: true };
 
 export type ScreenplayMutation =
   | { op: "set_chapters"; chapters: SourceChapter[] }
