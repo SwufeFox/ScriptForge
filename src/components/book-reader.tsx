@@ -5,7 +5,7 @@ import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "re
 import { Button } from "@appica/ui-react/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
-import { Loader } from "@appica/ui-react/loader";
+import { Loader } from "./dots-loader";
 import { DirectEdit, useDirection } from "./direct-edit";
 import { ScrollRegion, StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
