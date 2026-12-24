@@ -1,6 +1,5 @@
 import { createStore, getMany, setMany } from "idb-keyval";
 import type { Revision } from "../../types/api";
-import { tomlToScreenplay } from "../../lib/formats";
 import type { ScreenplayDocument } from "../../types/screenplay";
 import { blankWorkspaceFormValues, type WorkspaceFormValues } from "./form";
 
@@ -56,10 +55,11 @@ export async function readWorkspace(): Promise<Snapshot | null> {
   const raw = localStorage.getItem("scriptforge:workspace:v5");
   if (!raw) return null;
   const { draft, tomlText, originalToml } = JSON.parse(raw);
-  const doc = tomlText ? tomlToScreenplay(tomlText) : null;
+  const formats = tomlText || originalToml ? await import("../../lib/formats") : null;
+  const doc = tomlText && formats ? formats.tomlToScreenplay(tomlText) : null;
   return {
     draft: { ...blankWorkspaceFormValues, ...draft, rawText: draft?.rawText ?? "" },
-    document: doc, original: originalToml ? tomlToScreenplay(originalToml) : doc,
+    document: doc, original: originalToml && formats ? formats.tomlToScreenplay(originalToml) : doc,
     rawEdit: tomlText || null, chapter: 1, scene: doc?.scenes[0]?.id ?? null, reading: false, conversation: [], undo: null, revisions: [],
   };
 }

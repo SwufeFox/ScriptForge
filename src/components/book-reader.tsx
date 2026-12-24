@@ -6,6 +6,7 @@ import { Button } from "@appica/ui-react/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
 import { Loader } from "@appica/ui-react/loader";
+import { TooltipProvider } from "@appica/ui-react/tooltip";
 import { DirectEdit, useDirection } from "./direct-edit";
 import { ScrollRegion, StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
@@ -131,7 +132,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     setDrawer(false);
   }
   const directory = <Directory visible={visible} searching={searching} totalCount={book.chapters.length} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} />;
-  return <div className="reading-room">
+  return <TooltipProvider delay={300}><div className="reading-room">
     <aside className="book-sidebar" aria-label="章节目录侧栏">{directory}</aside>
     <Drawer side="left" open={drawer} onOpenChange={setDrawer}>
       <DrawerContent className="w-[min(90vw,22rem)]" closeLabel="关闭目录"><DrawerTitle className="sr-only">目录</DrawerTitle>{drawer && directory}</DrawerContent>
@@ -178,5 +179,5 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
         <span className="truncate text-xs text-foreground-muted">{covered.size} 篇已改编{reviews.size > 0 ? ` · ${reviews.size} 篇待核对` : ""}</span>
       </div>
     </div>
-  </div>;
+  </div></TooltipProvider>;
 });

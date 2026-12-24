@@ -5,6 +5,7 @@ import { memo, useCallback, useRef, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
+import { TooltipProvider } from "@appica/ui-react/tooltip";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget, TouchedTarget } from "../types/api";
 import { getEntityLabel } from "../lib/screenplay-helpers";
@@ -56,7 +57,7 @@ export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab
     const rel = screenplay.relations.find(r => r.id === id);
     onGraph(rel ? { kind: "relation", id: rel.id, label: `${getEntityLabel(screenplay.entities, rel.from)} · ${rel.type} · ${getEntityLabel(screenplay.entities, rel.to)}` } : undefined);
   }
-  return <div className="result-room">
+  return <TooltipProvider delay={300}><div className="result-room">
     {active === "script" ? <ScriptStudio screenplay={screenplay} selectedSceneId={selected} onSelectScene={onSelect} onChange={onChange} touched={touched}
       chapter={chapter} onReadChapter={onReadChapter} onInspectEntity={handleInspectEntity} draftController={draftController} />
     : active === "graph" ? <StoryGraph screenplay={screenplay} selectedEntityId={entity} selectedRelationId={relation}
@@ -73,5 +74,5 @@ export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab
         <FieldError match={Boolean(textError)}>{textError}</FieldError>
       </Field>
     </div>}
-  </div>;
+  </div></TooltipProvider>;
 });

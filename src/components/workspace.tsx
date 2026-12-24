@@ -3,7 +3,6 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@appica/ui-react/dialog";
 import { BookUpload, X } from "@appica/icons-react";
 import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
@@ -13,12 +12,11 @@ import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
-import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { parseManuscript } from "../lib/manuscript";
 import { createDraftController, DRAFT_DEBOUNCE_MS } from "../lib/use-debounced-draft";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
-import { DirectionContext, SelectionAction } from "./direct-edit";
+import { DirectionContext } from "./direction-context";
 import { IntakeStage } from "./intake-stage";
 import { LiveStage } from "./live-stage";
 import { StudioHeader } from "./studio-header";
@@ -27,8 +25,29 @@ import type { StudioTab } from "./result-panel";
 const AgentPanel = dynamic(() => import("./agent-panel").then(m => m.AgentPanel));
 const AuthDialog = dynamic(() => import("./auth-dialog").then(m => m.AuthDialog));
 const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
+const ConfirmDialog = dynamic(() => import("./confirm-dialog").then(m => m.ConfirmDialog));
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
+const SelectionAction = dynamic(() => import("./direct-edit").then(m => m.SelectionAction));
 const SourceDrawer = dynamic(() => import("./source-drawer").then(m => m.SourceDrawer));
+
+type FormatsModule = typeof import("../lib/formats");
+let cachedFormats: FormatsModule | null = null;
+let pendingFormats: Promise<FormatsModule> | null = null;
+function loadFormats(): Promise<FormatsModule> {
+  if (cachedFormats) return Promise.resolve(cachedFormats);
+  if (!pendingFormats) {
+    pendingFormats = import("../lib/formats")
+      .then(mod => {
+        cachedFormats = mod;
+        return mod;
+      })
+      .catch(error => {
+        pendingFormats = null;
+        throw error;
+      });
+  }
+  return pendingFormats;
+}
 const RAW_TEXT_DEBOUNCE_MS = DRAFT_DEBOUNCE_MS;
 const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
@@ -53,6 +72,7 @@ export function Workspace() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authReason, setAuthReason] = useState("");
   const [pendingText, setPendingText] = useState<string | null>(null);
+  const [formats, setFormats] = useState<FormatsModule | null>(() => cachedFormats);
   const [promptReset, setPromptReset] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quote, setQuote] = useState("");
@@ -111,16 +131,27 @@ export function Workspace() {
     if (value === null) {
       return { snapshot: dataRef.current, textError: textErrorRef.current };
     }
+    const loadedFormats = cachedFormats;
+    if (!loadedFormats) {
+      void loadFormats().then(mod => {
+        if (!mountedRef.current) return;
+        setFormats(mod);
+        if (pendingTextRef.current !== null) flushPendingText();
+      });
+      return { snapshot: dataRef.current, textError: textErrorRef.current };
+    }
     pendingTextRef.current = null;
     setPendingText(null);
     const current = dataRef.current;
+    const previousText = current.rawEdit ?? (current.document ? loadedFormats.screenplayToToml(current.document) : undefined);
     const time = Date.now();
     try {
-      const parsed = tomlToScreenplay(value);
+      const parsed = loadedFormats.tomlToScreenplay(value);
       const next = recordChange(
         current,
         { ...current, document: parsed, draft: draftFromScript(parsed, current.draft.rawText), rawEdit: value, undo: null },
         { author: "user", title: "编辑剧本文本", time },
+        previousText,
       );
       dataRef.current = next;
       textErrorRef.current = "";
@@ -134,6 +165,7 @@ export function Workspace() {
         current,
         { ...current, rawEdit: value, undo: null },
         { author: "user", title: "编辑剧本文本", time },
+        previousText,
       );
       dataRef.current = next;
       textErrorRef.current = message;
@@ -200,10 +232,21 @@ export function Workspace() {
     [aim, target, running, reading, live],
   );
   const baseText = useMemo(
-    () => (view === "text" && script ? rawEdit ?? screenplayToToml(script) : ""),
-    [view, rawEdit, script],
+    () => (view === "text" && script ? rawEdit ?? (formats ? formats.screenplayToToml(script) : "") : ""),
+    [view, rawEdit, script, formats],
   );
   const text = view === "text" ? pendingText ?? baseText : "";
+
+  useEffect(() => {
+    if (view !== "text" || formats) return;
+    let cancelled = false;
+    void loadFormats().then(mod => {
+      if (!cancelled) setFormats(mod);
+    }).catch(e => {
+      if (!cancelled) setError(getErrorMessage(e));
+    });
+    return () => { cancelled = true; };
+  }, [view, formats]);
 
   useEffect(() => {
     let mounted = true;
@@ -220,12 +263,15 @@ export function Workspace() {
 
   useEffect(() => {
     let mounted = true;
-    readWorkspace().then(stored => {
+    readWorkspace().then(async stored => {
       if (!mounted || !stored) return;
       setData(stored);
       if (!stored.reading && stored.document) setView("script");
       if (stored.rawEdit != null) {
-        try { tomlToScreenplay(stored.rawEdit); }
+        const mod = await loadFormats();
+        if (!mounted) return;
+        setFormats(mod);
+        try { mod.tomlToScreenplay(stored.rawEdit); }
         catch (e) {
           const message = getErrorMessage(e);
           textErrorRef.current = message;
@@ -301,7 +347,9 @@ export function Workspace() {
       const text = await file.text();
       if (!text.trim()) throw new Error("文件是空的，请换一份原文。");
       if (scriptFile) {
-        const doc = tomlToScreenplay(text);
+        const mod = await loadFormats();
+        if (mountedRef.current) setFormats(mod);
+        const doc = mod.tomlToScreenplay(text);
         replace({ ...initial, draft: draftFromScript(doc), document: doc, original: doc, rawEdit: text, scene: doc.scenes[0]?.id ?? null });
       } else {
         const source = parseManuscript(text);
@@ -477,7 +525,23 @@ export function Workspace() {
   const exportScript = useCallback(() => {
     const { snapshot, textError: currentTextError } = flushPendingText();
     if (currentTextError) { setError("请先修正剧本文本中的错误。"); return; }
-    if (snapshot.document) downloadTextFile(`${snapshot.document.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`, snapshot.rawEdit ?? screenplayToToml(snapshot.document));
+    const doc = snapshot.document;
+    if (!doc) return;
+    const filename = `${doc.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`;
+    if (snapshot.rawEdit != null) {
+      downloadTextFile(filename, snapshot.rawEdit);
+      return;
+    }
+    if (cachedFormats) {
+      downloadTextFile(filename, cachedFormats.screenplayToToml(doc));
+      return;
+    }
+    void loadFormats().then(mod => {
+      if (mountedRef.current) setFormats(mod);
+      downloadTextFile(filename, mod.screenplayToToml(doc));
+    }).catch(e => {
+      if (mountedRef.current) setError(getErrorMessage(e));
+    });
   }, [flushPendingText]);
 
   const unpin = useCallback(() => setPin(undefined), []);
@@ -569,7 +633,7 @@ export function Workspace() {
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
           onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
-          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
+          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing || (view === "text" && rawEdit == null && !formats)} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
@@ -596,12 +660,7 @@ export function Workspace() {
         setAuthReason("");
       }}
     />}
-    {confirm && <Dialog open onOpenChange={open => { if (!open) setConfirm(null); }}>
-      <DialogContent className="max-w-sm" closeLabel="关闭">
-        <DialogHeader><DialogTitle>{confirm.label}？</DialogTitle><DialogDescription>当前工作区的内容会被替换。需要保留时，请先导出剧本。</DialogDescription></DialogHeader>
-        <DialogFooter><Button variant="ghost" onClick={() => setConfirm(null)}>取消</Button><Button onClick={() => { confirm.run(); setConfirm(null); }}>确定</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>}
+    {confirm && <ConfirmDialog label={confirm.label} onCancel={() => setConfirm(null)} onConfirm={() => { confirm.run(); setConfirm(null); }} />}
     {dragging && <div className="drop-cover" role="status"><BookUpload className="size-10" />松开以打开文件</div>}
     </div>
   </DirectionContext.Provider>;

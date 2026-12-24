@@ -3,7 +3,6 @@ import { getErrorMessage } from "../../lib/format";
 import { isNeedSourceError, streamScreenplay } from "../../lib/http";
 import type { AgentStreamEvent, GenerateRequest, ScreenplayMutation, StreamDoneResponse, TouchedTarget } from "../../types/api";
 import type { Properties, ScreenplayDocument } from "../../types/screenplay";
-import { screenplayToToml, tomlToScreenplay } from "../../lib/formats";
 import { parseManuscript, type Manuscript } from "../../lib/manuscript";
 import { insertDraftScenes, withoutEntity } from "../../lib/screenplay-helpers";
 import { draftFromScript } from "./form";
@@ -276,6 +275,7 @@ export function useAgent(
     setReading(new Set(activeChapters));
     let updatedDraft = data.draft;
     let updatedText: string | null = null;
+    let previousText: string | undefined;
     let operation = "";
     payload.mode = request.kind;
     if (originalDoc) payload.project = originalDoc;
@@ -296,7 +296,7 @@ export function useAgent(
         if (!document && draft === data.draft) return { ...prev, conversation: nextConversation };
         const scene = document?.scenes.find(s => s.id === prev.scene)?.id ?? document?.scenes[0]?.id ?? null;
         return recordChange(prev, { ...prev, draft, document: document ?? prev.document, original: original ?? document ?? null,
-          scene, rawEdit: text, undo, conversation: nextConversation }, origin);
+          scene, rawEdit: text, undo, conversation: nextConversation }, origin, previousText);
       });
     }
     function log(action: AgentAction) {
@@ -430,7 +430,9 @@ export function useAgent(
       else {
         if (result.replacement !== undefined && target?.excerpt) {
           const source = target.kind === "source";
-          const text = source ? data.draft.rawText : rawEdit ?? (originalDoc && screenplayToToml(originalDoc));
+          const formats = source ? null : await import("../../lib/formats");
+          if (!source) ctrl.signal.throwIfAborted();
+          const text = source ? data.draft.rawText : rawEdit ?? (originalDoc && formats ? formats.screenplayToToml(originalDoc) : null);
           const start = target.start;
           if (!text || start == null || text.slice(start, start + target.excerpt.length) !== target.excerpt) {
             throw new Error("选段位置已变化，请重新选中文字。");
@@ -457,8 +459,9 @@ export function useAgent(
               current = { ...originalDoc, source: { ...originalDoc.source, chapters }, scenes };
             }
           } else {
-            current = tomlToScreenplay(value);
+            current = formats!.tomlToScreenplay(value);
             updatedText = value;
+            previousText = text;
           }
           record = { ...record, replacement: result.replacement };
         } else if (result.screenplay) {
