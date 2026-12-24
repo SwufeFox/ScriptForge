@@ -8,12 +8,12 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { createWorkspaceSaver, readWorkspace, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspace, sameDraftMeta, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
 import { parseManuscript } from "../lib/manuscript";
-import { createDraftController, DRAFT_DEBOUNCE_MS } from "../lib/use-debounced-draft";
+import { createDraftController } from "../lib/use-debounced-draft";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { DirectionContext } from "./direction-context";
@@ -48,7 +48,6 @@ function loadFormats(): Promise<FormatsModule> {
   }
   return pendingFormats;
 }
-const RAW_TEXT_DEBOUNCE_MS = DRAFT_DEBOUNCE_MS;
 const HISTORY_PANEL_ID = "agent-history-panel";
 const initial: Snapshot = {
   draft: blankWorkspaceFormValues, document: null, original: null, rawEdit: null,
@@ -71,7 +70,6 @@ export function Workspace() {
   });
   const [authOpen, setAuthOpen] = useState(false);
   const [authReason, setAuthReason] = useState("");
-  const [pendingText, setPendingText] = useState<string | null>(null);
   const [formats, setFormats] = useState<FormatsModule | null>(() => cachedFormats);
   const [promptReset, setPromptReset] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -95,8 +93,6 @@ export function Workspace() {
   const [scriptDrafts] = useState(() => createDraftController());
   const dataRef = useRef<Snapshot>(data);
   const textErrorRef = useRef(textError);
-  const pendingTextRef = useRef<string | null>(null);
-  const textTimerRef = useRef<number | null>(null);
   const files = useRef<HTMLInputElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -112,75 +108,58 @@ export function Workspace() {
     textErrorRef.current = textError;
   }, [textError]);
 
-  const cancelPendingText = useCallback(() => {
-    if (textTimerRef.current !== null) {
-      window.clearTimeout(textTimerRef.current);
-      textTimerRef.current = null;
+  const commitText = useCallback((value: string) => {
+    setPin(undefined);
+    const applyCommit = (loadedFormats: FormatsModule) => {
+      const current = dataRef.current;
+      const previousText = current.rawEdit ?? (current.document ? loadedFormats.screenplayToToml(current.document) : undefined);
+      const time = Date.now();
+      try {
+        const parsed = loadedFormats.tomlToScreenplay(value);
+        const nextMetaDraft = draftFromScript(parsed, current.draft.rawText);
+        const nextDraft = sameDraftMeta(nextMetaDraft, current.draft) ? current.draft : nextMetaDraft;
+        const next = recordChange(
+          current,
+          { ...current, document: parsed, draft: nextDraft, rawEdit: value, undo: null },
+          { author: "user", title: "编辑剧本文本", time },
+          previousText,
+        );
+        dataRef.current = next;
+        textErrorRef.current = "";
+        setData(next);
+        setTextError("");
+        setError("");
+      } catch (e) {
+        const message = getErrorMessage(e);
+        const next = recordChange(
+          current,
+          { ...current, rawEdit: value, undo: null },
+          { author: "user", title: "编辑剧本文本", time },
+          previousText,
+        );
+        dataRef.current = next;
+        textErrorRef.current = message;
+        setData(next);
+        setTextError(message);
+      }
+    };
+    if (cachedFormats) {
+      applyCommit(cachedFormats);
+      return;
     }
-    pendingTextRef.current = null;
-    setPendingText(null);
+    void loadFormats().then(mod => {
+      if (!mountedRef.current) return;
+      setFormats(mod);
+      applyCommit(mod);
+    }).catch(e => {
+      if (mountedRef.current) setError(getErrorMessage(e));
+    });
   }, []);
 
   const flushPendingText = useCallback(() => {
     scriptDrafts.flushAll();
-    if (textTimerRef.current !== null) {
-      window.clearTimeout(textTimerRef.current);
-      textTimerRef.current = null;
-    }
-    const value = pendingTextRef.current;
-    if (value === null) {
-      return { snapshot: dataRef.current, textError: textErrorRef.current };
-    }
-    const loadedFormats = cachedFormats;
-    if (!loadedFormats) {
-      void loadFormats().then(mod => {
-        if (!mountedRef.current) return;
-        setFormats(mod);
-        if (pendingTextRef.current !== null) flushPendingText();
-      });
-      return { snapshot: dataRef.current, textError: textErrorRef.current };
-    }
-    pendingTextRef.current = null;
-    setPendingText(null);
-    const current = dataRef.current;
-    const previousText = current.rawEdit ?? (current.document ? loadedFormats.screenplayToToml(current.document) : undefined);
-    const time = Date.now();
-    try {
-      const parsed = loadedFormats.tomlToScreenplay(value);
-      const next = recordChange(
-        current,
-        { ...current, document: parsed, draft: draftFromScript(parsed, current.draft.rawText), rawEdit: value, undo: null },
-        { author: "user", title: "编辑剧本文本", time },
-        previousText,
-      );
-      dataRef.current = next;
-      textErrorRef.current = "";
-      setData(next);
-      setTextError("");
-      setError("");
-      return { snapshot: next, textError: "" };
-    } catch (e) {
-      const message = getErrorMessage(e);
-      const next = recordChange(
-        current,
-        { ...current, rawEdit: value, undo: null },
-        { author: "user", title: "编辑剧本文本", time },
-        previousText,
-      );
-      dataRef.current = next;
-      textErrorRef.current = message;
-      setData(next);
-      setTextError(message);
-      return { snapshot: next, textError: message };
-    }
+    return { snapshot: dataRef.current, textError: textErrorRef.current };
   }, [scriptDrafts]);
-
-  useEffect(() => () => {
-    if (textTimerRef.current !== null) {
-      window.clearTimeout(textTimerRef.current);
-      textTimerRef.current = null;
-    }
-  }, []);
 
   const handleAgentError = useCallback((err: unknown) => {
     if (!isHttpError(err)) return;
@@ -214,9 +193,18 @@ export function Workspace() {
   const title = draft.title.trim() || book.title || script?.source.title || "未命名作品";
   const covered = useMemo(() => new Set(script?.scenes.flatMap(s => s.source_chapters)), [script?.scenes]);
   const reviews = useMemo(() => new Map(chapters?.filter(c => c.adaptation === null && !covered.has(c.index)).map(c => [c.index, c.review_note])), [chapters, covered]);
-  const unprocessed = book.chapters.filter(c => !covered.has(c.index) && !reviews.has(c.index)).length;
-  const linked = view === "source" && script?.scenes.find(s => s.source_chapters.includes(chapter));
-  const selected = script?.scenes.find(s => s.id === scene) ?? script?.scenes[0];
+  const unprocessed = useMemo(
+    () => book.chapters.filter(c => !covered.has(c.index) && !reviews.has(c.index)).length,
+    [book.chapters, covered, reviews],
+  );
+  const linked = useMemo(
+    () => (view === "source" ? script?.scenes.find(s => s.source_chapters.includes(chapter)) : undefined),
+    [view, script?.scenes, chapter],
+  );
+  const selected = useMemo(
+    () => script?.scenes.find(s => s.id === scene) ?? script?.scenes[0],
+    [script?.scenes, scene],
+  );
   const sourceLabel = book.chapters[chapter - 1]?.title ?? title;
   const selectedId = selected?.id;
   const selectedTitle = selected?.title;
@@ -235,7 +223,6 @@ export function Workspace() {
     () => (view === "text" && script ? rawEdit ?? (formats ? formats.screenplayToToml(script) : "") : ""),
     [view, rawEdit, script, formats],
   );
-  const text = view === "text" ? pendingText ?? baseText : "";
 
   useEffect(() => {
     if (view !== "text" || formats) return;
@@ -323,7 +310,6 @@ export function Workspace() {
 
   const replace = useCallback((next: Snapshot) => {
     scriptDrafts.cancelAll();
-    cancelPendingText();
     textErrorRef.current = "";
     dataRef.current = next;
     setData(next);
@@ -338,7 +324,7 @@ export function Workspace() {
     live.follow(false);
     setDialog(null);
     setConfirm(null);
-  }, [live, cancelPendingText, scriptDrafts]);
+  }, [live, scriptDrafts]);
 
   const loadFile = useCallback(async (file: File) => {
     try {
@@ -485,7 +471,6 @@ export function Workspace() {
     const before = data.undo;
     if (!before || running) return;
     scriptDrafts.cancelAll();
-    cancelPendingText();
     const { document, original, rawEdit, turn } = before;
     setPin(undefined);
     setGraph(undefined);
@@ -496,20 +481,10 @@ export function Workspace() {
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     });
     setHistoryOpen(false);
-  }, [data.undo, running, cancelPendingText, scriptDrafts, view, edit, draft, scene, conversation]);
-
-  const updateText = useCallback((value: string) => {
-    setPin(undefined);
-    setSaved("idle");
-    pendingTextRef.current = value;
-    setPendingText(value);
-    if (textTimerRef.current !== null) window.clearTimeout(textTimerRef.current);
-    textTimerRef.current = window.setTimeout(() => { flushPendingText(); }, RAW_TEXT_DEBOUNCE_MS);
-  }, [flushPendingText]);
+  }, [data.undo, running, scriptDrafts, view, edit, draft, scene, conversation]);
 
   const changeScript = useCallback((document: ScreenplayDocument) => {
     if (writing) { setError("助手正在写入剧本。请先停止任务再手动修改。"); return; }
-    cancelPendingText();
     setPin(undefined);
     if (reviews.size) {
       const linked = new Set(document.scenes.flatMap(s => s.source_chapters));
@@ -520,7 +495,7 @@ export function Workspace() {
       }) } };
     }
     edit(view === "graph" ? "编辑关系图谱" : "编辑场景", { document, rawEdit: null });
-  }, [writing, cancelPendingText, reviews, edit, view]);
+  }, [writing, reviews, edit, view]);
 
   const exportScript = useCallback(() => {
     const { snapshot, textError: currentTextError } = flushPendingText();
@@ -568,12 +543,13 @@ export function Workspace() {
   const handleReset = useCallback(() => {
     if (original) setConfirm({ label: "恢复初稿", run: () => {
       scriptDrafts.cancelAll();
-      cancelPendingText();
       textErrorRef.current = "";
-      edit("恢复初稿", { draft: draftFromScript(original, draft.rawText), document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
+      const nextMetaDraft = draftFromScript(original, draft.rawText);
+      const nextDraft = sameDraftMeta(nextMetaDraft, draft) ? draft : nextMetaDraft;
+      edit("恢复初稿", { draft: nextDraft, document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
       setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
     } });
-  }, [original, cancelPendingText, scriptDrafts, edit, draft.rawText]);
+  }, [original, scriptDrafts, edit, draft]);
   const handleSettings = useCallback(() => setDialog("settings"), []);
   const handleSource = useCallback(() => setDialog("source"), []);
   const handleChapterIndex = useCallback((nextChapter: number) => {
@@ -591,9 +567,6 @@ export function Workspace() {
     setPin(undefined);
     setData(prev => ({ ...prev, scene: nextScene }));
   }, [live, scriptDrafts]);
-  const handleTextBlur = useCallback(() => {
-    flushPendingText();
-  }, [flushPendingText]);
   const handleAuth = useCallback(() => {
     setAuthReason("");
     setAuthOpen(true);
@@ -633,7 +606,7 @@ export function Workspace() {
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
           onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
-          text={text} textError={textError} onText={updateText} onTextBlur={handleTextBlur} writing={writing || (view === "text" && rawEdit == null && !formats)} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
+          text={baseText} textError={textError} onText={commitText} writing={writing || (view === "text" && rawEdit == null && !formats)} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}

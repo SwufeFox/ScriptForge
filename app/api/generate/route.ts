@@ -4,6 +4,7 @@ import { GenerationError, generateScreenplay, generateScreenplayStream } from "@
 import { guardGenerateRequest } from "@/server/request-guard";
 import { getRequestLimits } from "@/server/limits";
 import { readJsonBodyWithLimit, readRequest } from "@/server/request-validation";
+import { createSseCoalescer, type SseCoalescer } from "@/server/sse-coalescer";
 import type { AgentStreamEvent, GenerateRequest } from "@/types/api";
 
 export const runtime = "nodejs";
@@ -75,11 +76,28 @@ export async function POST(request: Request) {
   const cancelled = new AbortController();
   const timeout = createRequestTimeout(limits.requestTimeoutMs);
   const signal = AbortSignal.any([request.signal, cancelled.signal, timeout.signal]);
+  let closed = false;
+  let coalescer: SseCoalescer | undefined;
+  const onAbort = () => {
+    coalescer?.cancel();
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      function send(event: AgentStreamEvent) {
-        if (!cancelled.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      function emit(event: AgentStreamEvent) {
+        if (!cancelled.signal.aborted && !closed) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        }
       }
+      coalescer = createSseCoalescer(emit);
+      if (request.signal.aborted || timeout.signal.aborted) {
+        coalescer.cancel();
+      } else {
+        request.signal.addEventListener("abort", onAbort, { once: true });
+        timeout.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const send = (event: AgentStreamEvent) => {
+        coalescer?.push(event);
+      };
       void generateScreenplayStream(req, { signal, onEvent: send })
         .then((response) => send({ type: "done", response }))
         .catch((error: unknown) => {
@@ -92,19 +110,32 @@ export async function POST(request: Request) {
           }
           console.error("generate stream failed:", resolved instanceof Error ? resolved.message : "生成失败");
           if (timeout.isTimedOut() && !cancelled.signal.aborted && !request.signal.aborted) {
-            send({ type: "error", message: timeout.error.message });
+            emit({ type: "error", message: timeout.error.message });
           } else if (!signal.aborted) {
             const message = error instanceof GenerationError ? error.message : "生成失败";
             send({ type: "error", message });
           }
         })
         .finally(() => {
+          request.signal.removeEventListener("abort", onAbort);
+          timeout.signal.removeEventListener("abort", onAbort);
+          if (!cancelled.signal.aborted && !request.signal.aborted && !timeout.isTimedOut() && !closed) {
+            coalescer?.flush();
+          }
+          coalescer?.cancel();
           timeout.clear();
           guard.release();
-          if (!cancelled.signal.aborted) controller.close();
+          if (!cancelled.signal.aborted && !closed) {
+            closed = true;
+            controller.close();
+          }
         });
     },
     cancel() {
+      closed = true;
+      coalescer?.cancel();
+      request.signal.removeEventListener("abort", onAbort);
+      timeout.signal.removeEventListener("abort", onAbort);
       timeout.clear();
       cancelled.abort();
       guard.release();
