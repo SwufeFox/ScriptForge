@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Textarea } from "@appica/ui-react/textarea";
 import { PlayerPause, PlayerPlay } from "@appica/icons-react";
 import { CinemaWallpaper } from "@/components/cinema-wallpaper";
+import { useDebouncedDraft, type DraftController } from "../lib/use-debounced-draft";
 
 const MOTION_PREF_KEY = "scriptforge.intake-motion";
 
@@ -13,12 +14,22 @@ interface IntakeStageProps {
   text: string;
   onText: (value: string) => void;
   onRead: (value: string) => void;
+  draftController?: DraftController;
+  onEdit?: () => void;
 }
 
-export function IntakeStage({ ready, text, onText, onRead }: IntakeStageProps) {
+export const IntakeStage = memo(function IntakeStage({
+  ready,
+  text,
+  onText,
+  onRead,
+  draftController,
+  onEdit,
+}: IntakeStageProps) {
   const hintId = useId();
   const [userPaused, setUserPaused] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const intakeDraft = useDebouncedDraft(text, onText, { controller: draftController });
 
   useEffect(() => {
     try {
@@ -37,7 +48,7 @@ export function IntakeStage({ ready, text, onText, onRead }: IntakeStageProps) {
   }, []);
 
   const effectivePaused = prefersReducedMotion || userPaused;
-  const canSubmit = ready && Boolean(text.trim());
+  const canSubmit = ready && Boolean(intakeDraft.value.trim());
 
   const toggleMotion = () => {
     if (prefersReducedMotion) return;
@@ -59,11 +70,19 @@ export function IntakeStage({ ready, text, onText, onRead }: IntakeStageProps) {
       <div className="agent-column">
         <form className="agent-composer" onSubmit={event => {
           event.preventDefault();
-          if (canSubmit) onRead(text);
+          if (!canSubmit) return;
+          const latest = intakeDraft.value;
+          intakeDraft.flush();
+          onRead(latest);
         }}>
           <div className="flex items-end gap-2">
             <Textarea aria-describedby={hintId} aria-keyshortcuts="Enter" aria-label="小说原文" rows={1} className="field-sizing-content min-w-0 flex-1"
-              autoComplete="off" name="manuscript" disabled={!ready} value={text} onChange={event => onText(event.target.value)}
+              autoComplete="off" name="manuscript" disabled={!ready} value={intakeDraft.value}
+              onChange={event => {
+                onEdit?.();
+                intakeDraft.onChange(event.target.value);
+              }}
+              onBlur={intakeDraft.flush}
               onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -87,4 +106,4 @@ export function IntakeStage({ ready, text, onText, onRead }: IntakeStageProps) {
       </div>
     </footer>
   </>;
-}
+});
