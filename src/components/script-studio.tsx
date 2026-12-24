@@ -211,6 +211,7 @@ interface SceneRailProps {
   scenes: ScreenplayScene[];
   selectedSceneId: string | null;
   touchedSceneId: string | null;
+  running: boolean;
   entitiesById: ReadonlyMap<string, ScreenplayEntity>;
   activeButtonRef: RefObject<HTMLButtonElement | null>;
   createSceneButtonRef: RefObject<HTMLButtonElement | null>;
@@ -225,6 +226,7 @@ const SceneRail = memo(function SceneRail({
   scenes,
   selectedSceneId,
   touchedSceneId,
+  running,
   entitiesById,
   activeButtonRef,
   createSceneButtonRef,
@@ -239,7 +241,7 @@ const SceneRail = memo(function SceneRail({
         <h2 id={headingId} className="text-xs font-medium tracking-wide text-foreground-muted">
           场次 · {scenes.length}
         </h2>
-        <Button onClick={onAddScene} ref={createSceneButtonRef} size="sm" type="button" variant="ghost">
+        <Button disabled={running} onClick={onAddScene} ref={createSceneButtonRef} size="sm" type="button" variant="ghost">
           <Plus data-icon="start" />
           新建
         </Button>
@@ -293,7 +295,7 @@ const SceneRail = memo(function SceneRail({
                     <Button
                       aria-label="上移场次"
                       className="text-foreground-muted hover:text-foreground"
-                      disabled={index === 0}
+                      disabled={index === 0 || running}
                       onClick={() => onMoveScene(index, -1)}
                       size="icon-sm"
                       type="button"
@@ -304,7 +306,7 @@ const SceneRail = memo(function SceneRail({
                     <Button
                       aria-label="下移场次"
                       className="text-foreground-muted hover:text-foreground"
-                      disabled={index === scenes.length - 1}
+                      disabled={index === scenes.length - 1 || running}
                       onClick={() => onMoveScene(index, 1)}
                       size="icon-sm"
                       type="button"
@@ -627,6 +629,7 @@ const BeatRow = memo(function BeatRow({
 
 interface SceneFormViewProps {
   scene: ScreenplayScene;
+  running: boolean;
   entityOptions: ScreenplayEntity[];
   entityIndex: EntityPreviewIndex;
   draftController: DraftController;
@@ -635,6 +638,7 @@ interface SceneFormViewProps {
 
 const SceneFormView = memo(function SceneFormView({
   scene,
+  running,
   entityOptions,
   entityIndex,
   draftController,
@@ -703,21 +707,35 @@ const SceneFormView = memo(function SceneFormView({
   const savedChaptersText = scene.source_chapters.join(", ");
   const [chapterDraft, setChapterDraft] = useState(savedChaptersText);
   const [chapterError, setChapterError] = useState("");
+  const chapterDraftRef = useRef(chapterDraft);
+  const savedChaptersTextRef = useRef(savedChaptersText);
+
+  useLayoutEffect(() => {
+    chapterDraftRef.current = chapterDraft;
+  }, [chapterDraft]);
+
+  useLayoutEffect(() => {
+    savedChaptersTextRef.current = savedChaptersText;
+  }, [savedChaptersText]);
 
   useEffect(() => {
+    chapterDraftRef.current = savedChaptersText;
     setChapterDraft(savedChaptersText);
     setChapterError("");
   }, [scene.id, savedChaptersText]);
 
   const commitChapters = useCallback(
     (raw: string) => {
+      if (running) return;
       const result = validateChapterList(raw);
       if (!result.ok) {
         setChapterError(result.error);
         return;
       }
+      const formatted = result.chapters.join(", ");
       setChapterError("");
-      setChapterDraft(result.chapters.join(", "));
+      chapterDraftRef.current = formatted;
+      setChapterDraft(formatted);
       if (result.chapters.join(",") === scene.source_chapters.join(",")) return;
       onUpdateScene(sceneId, (current) => ({
         ...current,
@@ -728,8 +746,28 @@ const SceneFormView = memo(function SceneFormView({
             : current.evidence,
       }));
     },
-    [onUpdateScene, scene.source_chapters, sceneId],
+    [onUpdateScene, running, scene.source_chapters, sceneId],
   );
+
+  const commitChaptersRef = useRef(commitChapters);
+  useLayoutEffect(() => {
+    commitChaptersRef.current = commitChapters;
+  }, [commitChapters]);
+
+  useEffect(() => {
+    return draftController.register({
+      flush() {
+        if (chapterDraftRef.current !== savedChaptersTextRef.current) {
+          commitChaptersRef.current(chapterDraftRef.current);
+        }
+      },
+      cancel() {
+        chapterDraftRef.current = savedChaptersTextRef.current;
+        setChapterDraft(savedChaptersTextRef.current);
+        setChapterError("");
+      },
+    });
+  }, [draftController]);
 
   const titleDraft = useDebouncedDraft(scene.title, commitTitle, { controller: draftController });
   const timeDraft = useDebouncedDraft(scene.slugline.time ?? "", commitTime, { controller: draftController });
@@ -745,15 +783,18 @@ const SceneFormView = memo(function SceneFormView({
   });
 
   return (
-    <ScrollArea className="min-h-0 flex-1" key={scene.id} scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
+    <ScrollArea className="min-h-0 flex-1" scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
       <div className="space-y-5 p-6 pb-10">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
           <Field>
             <FieldLabel>场景标题</FieldLabel>
             <Input
               inputSize="sm"
+              readOnly={running}
               onBlur={titleDraft.flush}
-              onChange={(event) => titleDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) titleDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") titleDraft.flush();
               }}
@@ -764,9 +805,13 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>来源章节</FieldLabel>
             <Input
               inputSize="sm"
+              readOnly={running}
               onBlur={(event) => commitChapters(event.target.value)}
               onChange={(event) => {
-                setChapterDraft(event.target.value);
+                if (running) return;
+                const nextValue = event.target.value;
+                chapterDraftRef.current = nextValue;
+                setChapterDraft(nextValue);
                 if (chapterError) setChapterError("");
               }}
               onKeyDown={(event) => {
@@ -776,6 +821,7 @@ const SceneFormView = memo(function SceneFormView({
                 } else if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
+                  chapterDraftRef.current = savedChaptersText;
                   setChapterDraft(savedChaptersText);
                   setChapterError("");
                 }
@@ -792,7 +838,9 @@ const SceneFormView = memo(function SceneFormView({
           <Field>
             <FieldLabel>内外景</FieldLabel>
             <Select
+              disabled={running}
               onValueChange={(value) => {
+                if (running) return;
                 onUpdateScene(sceneId, (current) => ({
                   ...current,
                   slugline: { ...current.slugline, interior_exterior: value as InteriorExterior | null },
@@ -817,15 +865,17 @@ const SceneFormView = memo(function SceneFormView({
           <Field>
             <FieldLabel>地点实体</FieldLabel>
             <Select
-              onValueChange={(value) =>
+              disabled={running}
+              onValueChange={(value) => {
+                if (running) return;
                 onUpdateScene(sceneId, (current) => ({
                   ...current,
                   slugline: {
                     ...current.slugline,
                     location_id: typeof value === "string" ? value : null,
                   },
-                }))
-              }
+                }));
+              }}
               size="sm"
               value={scene.slugline.location_id || null}
             >
@@ -848,8 +898,11 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>时间</FieldLabel>
             <Input
               inputSize="sm"
+              readOnly={running}
               onBlur={timeDraft.flush}
-              onChange={(event) => timeDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) timeDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") timeDraft.flush();
               }}
@@ -864,8 +917,11 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>场景摘要</FieldLabel>
             <Textarea
               inputSize="sm"
+              readOnly={running}
               onBlur={summaryDraft.flush}
-              onChange={(event) => summaryDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) summaryDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") summaryDraft.flush();
               }}
@@ -877,8 +933,11 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>戏剧目标</FieldLabel>
             <Textarea
               inputSize="sm"
+              readOnly={running}
               onBlur={objectiveDraft.flush}
-              onChange={(event) => objectiveDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) objectiveDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") objectiveDraft.flush();
               }}
@@ -895,8 +954,11 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>改编意图</FieldLabel>
             <Textarea
               inputSize="sm"
+              readOnly={running}
               onBlur={reasonDraft.flush}
-              onChange={(event) => reasonDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) reasonDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") reasonDraft.flush();
               }}
@@ -908,8 +970,11 @@ const SceneFormView = memo(function SceneFormView({
             <FieldLabel>待定线索（每行一条）</FieldLabel>
             <Textarea
               inputSize="sm"
+              readOnly={running}
               onBlur={openQuestionsDraft.flush}
-              onChange={(event) => openQuestionsDraft.onChange(event.target.value)}
+              onChange={(event) => {
+                if (!running) openQuestionsDraft.onChange(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") openQuestionsDraft.flush();
               }}
@@ -967,9 +1032,11 @@ export function ScriptStudio({
   const createSceneButtonRef = useRef<HTMLButtonElement>(null);
   const emptyCreateSceneButtonRef = useRef<HTMLButtonElement>(null);
   const addBeatButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingEditBeatRef = useRef<{ sceneId: string; beatIndex: number } | null>(null);
   const { registerTarget, queueRestore } = useFocusRestoration();
 
   const screenplayRef = useRef(screenplay);
+  const runningRef = useRef(running);
   const currentSceneIdRef = useRef<string | null>(currentScene?.id ?? null);
   const editingBeatIndexRef = useRef<number | null>(editingBeatIndex);
   const chapterRef = useRef(chapter);
@@ -977,6 +1044,10 @@ export function ScriptStudio({
   useLayoutEffect(() => {
     screenplayRef.current = screenplay;
   }, [screenplay]);
+
+  useLayoutEffect(() => {
+    runningRef.current = running;
+  }, [running]);
 
   useLayoutEffect(() => {
     currentSceneIdRef.current = currentScene?.id ?? null;
@@ -995,12 +1066,19 @@ export function ScriptStudio({
     const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     reveal();
     orientation.addEventListener("change", reveal);
-    setEditingBeatIndex(null);
+    if (pendingEditBeatRef.current && pendingEditBeatRef.current.sceneId === currentScene?.id) {
+      setEditingBeatIndex(pendingEditBeatRef.current.beatIndex);
+      pendingEditBeatRef.current = null;
+    } else {
+      pendingEditBeatRef.current = null;
+      setEditingBeatIndex(null);
+    }
     return () => orientation.removeEventListener("change", reveal);
   }, [currentScene?.id]);
 
   const commitChange = useCallback(
     (next: ScreenplayDocument) => {
+      if (runningRef.current) return;
       screenplayRef.current = next;
       onChange(next);
     },
@@ -1009,6 +1087,7 @@ export function ScriptStudio({
 
   const updateScene = useCallback(
     (sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) => {
+      if (runningRef.current) return;
       const current = screenplayRef.current;
       commitChange({
         ...current,
@@ -1029,6 +1108,7 @@ export function ScriptStudio({
   );
 
   const addScene = useCallback(() => {
+    if (runningRef.current) return;
     activeDraftController.flushAll();
     const current = screenplayRef.current;
     const id = nextId("scene", current.scenes.map((scene) => scene.id), 3);
@@ -1045,6 +1125,7 @@ export function ScriptStudio({
       objective: null,
       beats: [{ type: "action", content: "" }],
     };
+    pendingEditBeatRef.current = { sceneId: id, beatIndex: 0 };
     commitChange({ ...current, scenes: [...current.scenes, nextScene] });
     onSelectScene(id);
     setEditingBeatIndex(0);
@@ -1052,6 +1133,7 @@ export function ScriptStudio({
 
   const moveScene = useCallback(
     (index: number, direction: -1 | 1) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       const current = screenplayRef.current;
       const targetIndex = index + direction;
@@ -1065,6 +1147,7 @@ export function ScriptStudio({
 
   const removeScene = useCallback(
     (sceneId: string) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       const current = screenplayRef.current;
       const sceneIds = current.scenes.map((scene) => `scene:${scene.id}`);
@@ -1117,6 +1200,7 @@ export function ScriptStudio({
 
   const addBeat = useCallback(
     (type: BeatType) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       const sceneId = currentSceneIdRef.current;
       if (!sceneId) return;
@@ -1139,6 +1223,7 @@ export function ScriptStudio({
 
   const updateBeat = useCallback(
     (beatIndex: number, patch: Partial<ScreenplayBeat>) => {
+      if (runningRef.current) return;
       const sceneId = currentSceneIdRef.current;
       if (!sceneId) return;
       updateScene(sceneId, (scene) => ({
@@ -1151,6 +1236,7 @@ export function ScriptStudio({
 
   const moveBeat = useCallback(
     (beatIndex: number, direction: -1 | 1) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       const sceneId = currentSceneIdRef.current;
       if (!sceneId) return;
@@ -1165,6 +1251,8 @@ export function ScriptStudio({
       });
       if (editingBeatIndexRef.current === beatIndex) {
         setEditingBeatIndex(targetIndex);
+      } else if (editingBeatIndexRef.current === targetIndex) {
+        setEditingBeatIndex(beatIndex);
       }
     },
     [activeDraftController, updateScene],
@@ -1172,6 +1260,7 @@ export function ScriptStudio({
 
   const removeBeat = useCallback(
     (beatIndex: number) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       const sceneId = currentSceneIdRef.current;
       if (!sceneId) return;
@@ -1204,6 +1293,7 @@ export function ScriptStudio({
 
   const handleStartBeatEdit = useCallback(
     (index: number) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       setEditingBeatIndex(index);
     },
@@ -1212,6 +1302,7 @@ export function ScriptStudio({
 
   const handleToggleBeatEdit = useCallback(
     (index: number) => {
+      if (runningRef.current) return;
       activeDraftController.flushAll();
       if (editingBeatIndexRef.current === index) {
         queueRestore([`beat:${index}`, addBeatButtonRef]);
@@ -1247,6 +1338,7 @@ export function ScriptStudio({
         onMoveScene={moveScene}
         onSelectScene={handleSelectScene}
         registerSceneTarget={registerTarget}
+        running={running}
         scenes={screenplay.scenes}
         selectedSceneId={currentScene?.id ?? null}
         touchedSceneId={touchedSceneId}
@@ -1286,7 +1378,7 @@ export function ScriptStudio({
 
             <div className="flex items-center gap-1">
               <DirectEdit label="修改本场" target={{ kind: "scene", id: currentScene.id, label: `场景 · ${currentScene.title}` }} />
-              <Button aria-label="删除场次" title="删除场次" className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
+              <Button aria-label="删除场次" title="删除场次" disabled={running} className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
                 onClick={() => removeScene(currentScene.id)} size="icon-sm" type="button" variant="ghost"><Trash /></Button>
             </div>
           </div>
@@ -1377,6 +1469,7 @@ export function ScriptStudio({
                 <div className="flex flex-wrap items-center gap-1.5 pt-2">
                   {BEAT_TYPES.map((type, idx) => (
                     <Button
+                      disabled={running}
                       key={type}
                       onClick={() => addBeat(type)}
                       ref={idx === 0 ? addBeatButtonRef : undefined}
@@ -1426,7 +1519,9 @@ export function ScriptStudio({
               draftController={activeDraftController}
               entityIndex={entityIndex}
               entityOptions={entityOptions}
+              key={currentScene.id}
               onUpdateScene={updateScene}
+              running={running}
               scene={currentScene}
             />
           )}
@@ -1435,7 +1530,7 @@ export function ScriptStudio({
         <div className="script-paper flex w-full flex-col items-center justify-center gap-3 p-8 text-center">
           <Script className="size-6 text-foreground-muted" />
           <p className="text-sm text-foreground-muted">{screenplay.source.chapters.some(c => c.adaptation === null) ? "尚无场景，可在原文中核对标记的章节。" : "暂无场景"}</p>
-          <Button onClick={addScene} ref={emptyCreateSceneButtonRef} size="sm" type="button" variant="outline">
+          <Button disabled={running} onClick={addScene} ref={emptyCreateSceneButtonRef} size="sm" type="button" variant="outline">
             <Plus data-icon="start" />
             新建第一场
           </Button>

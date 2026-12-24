@@ -167,6 +167,7 @@ export interface BookSearchClientOptions {
   loadFallbackSimplifier?: () => Promise<Simplifier>;
   corpusCache?: WeakMap<SourceChapterInput[], string[]>;
   chapterLinesCache?: WeakMap<SourceChapterInput, string[]>;
+  queryCache?: Map<string, string>;
   fallbackChunkBudgetMs?: number;
   yieldToMain?: () => Promise<void>;
 }
@@ -183,6 +184,7 @@ export interface BookSearchClient {
 
 export const sharedSimplifiedCorpusCache = new WeakMap<SourceChapterInput[], string[]>();
 export const sharedSimplifiedChapterLinesCache = new WeakMap<SourceChapterInput, string[]>();
+export const sharedSimplifiedQueryCache = new Map<string, string>();
 
 const MAX_QUERY_CACHE_SIZE = 64;
 const DEFAULT_FALLBACK_CHUNK_BUDGET_MS = 6;
@@ -219,7 +221,7 @@ export function createBookSearchClient(options: BookSearchClientOptions = {}): B
   const simplifiedCorpusCache = options.corpusCache ?? new WeakMap<SourceChapterInput[], string[]>();
   const simplifiedChapterLinesCache =
     options.chapterLinesCache ?? new WeakMap<SourceChapterInput, string[]>();
-  const queryCache = new Map<string, string>();
+  const queryCache = options.queryCache ?? new Map<string, string>();
   const loadFallback = options.loadFallbackSimplifier ?? loadSimplifier;
   const chunkBudgetMs = options.fallbackChunkBudgetMs ?? DEFAULT_FALLBACK_CHUNK_BUDGET_MS;
   const yieldToMain = options.yieldToMain ?? defaultYieldToMain;
@@ -454,9 +456,7 @@ export function createBookSearchClient(options: BookSearchClientOptions = {}): B
             })),
           });
         } catch {
-          pending.delete(requestId);
-          workerUnavailable = true;
-          void runFallbackCorpus(chapters, requestId).then(resolve);
+          handleWorkerError();
         }
       });
     },
@@ -483,9 +483,7 @@ export function createBookSearchClient(options: BookSearchClientOptions = {}): B
             lines,
           });
         } catch {
-          pending.delete(requestId);
-          workerUnavailable = true;
-          void runFallbackLines(chapter, lines, requestId).then(resolve);
+          handleWorkerError();
         }
       });
     },
@@ -512,9 +510,7 @@ export function createBookSearchClient(options: BookSearchClientOptions = {}): B
             query,
           });
         } catch {
-          pending.delete(requestId);
-          workerUnavailable = true;
-          void runFallbackQuery(query, requestId).then(resolve);
+          handleWorkerError();
         }
       });
     },

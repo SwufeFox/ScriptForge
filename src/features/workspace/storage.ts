@@ -1,4 +1,4 @@
-import { createStore, getMany, setMany } from "idb-keyval";
+import { createStore, del, getMany, setMany } from "idb-keyval";
 import type { Revision } from "../../types/api";
 import type { ScreenplayDocument } from "../../types/screenplay";
 import { blankWorkspaceFormValues, type WorkspaceFormValues } from "./form";
@@ -64,6 +64,7 @@ export function sameDraftMeta(
 export interface WorkspaceStorageBackend {
   getMany: (keys: string[]) => Promise<unknown[]>;
   setMany: (entries: [string, unknown][]) => Promise<void>;
+  del?: (key: string) => Promise<void>;
   getLocalStorageItem?: (key: string) => string | null;
 }
 
@@ -84,6 +85,7 @@ const readKeys: string[] = ["draftMeta", "rawText", "draft", ...snapshotKeys];
 const defaultBackend: WorkspaceStorageBackend = {
   getMany: (keys) => getMany(keys, store),
   setMany: (entries) => setMany(entries, store),
+  del: (key) => del(key, store),
   getLocalStorageItem: (key) => (typeof localStorage !== "undefined" ? localStorage.getItem(key) : null),
 };
 
@@ -164,7 +166,12 @@ export async function saveWorkspace(
   for (const key of snapshotKeys) {
     if (next[key] !== previous?.[key]) changes.push([key, next[key]]);
   }
-  if (changes.length) await backend.setMany(changes);
+  if (changes.length) {
+    await backend.setMany(changes);
+    if (previous === null && backend.del) {
+      await backend.del("draft");
+    }
+  }
 }
 
 export function createWorkspaceSaver(options: WorkspaceSaverOptions = {}): WorkspaceSaver {

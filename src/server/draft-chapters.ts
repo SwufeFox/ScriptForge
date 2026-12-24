@@ -196,6 +196,7 @@ export async function draftChapters(
   signal?: AbortSignal,
   emit?: (event: AgentStreamEvent) => void,
   fuelBudget?: FuelBudget,
+  onMutate?: () => void,
 ) {
   const limits = getRequestLimits();
   const covered = new Set(project.scenes.flatMap(s => s.source_chapters));
@@ -231,51 +232,59 @@ export async function draftChapters(
   let completed = 0;
   const interrupted: SourceChapterInput[] = [];
   async function worker() {
-    for (let block = queue.shift(); block; block = queue.shift()) {
-      stop.throwIfAborted();
-      if (budget.left <= 0) {
-        throw new GenerationError("本轮已达到模型调用预算，可从已保存的进度继续。", 422);
-      }
-      const remaining = new Set(block.map(c => c.index));
-      const text = block.map(c => {
-        const content = c.content ?? "";
-        return `【索引 ${c.index}】${c.title}\n${content.slice(0, size)}${content.length > size ? `\n请用 read_chapter 继续读取索引 ${c.index}，offset 从 ${size} 开始。` : ""}`;
-      }).join("\n\n");
-      const task = `作品《${req.source.title}》\n原文素材开始\n${text}\n原文素材结束\n
+    try {
+      for (let block = queue.shift(); block; block = queue.shift()) {
+        stop.throwIfAborted();
+        if (budget.left <= 0) {
+          throw new GenerationError("本轮已达到模型调用预算，可从已保存的进度继续。", 422);
+        }
+        const remaining = new Set(block.map(c => c.index));
+        const text = block.map(c => {
+          const content = c.content ?? "";
+          return `【索引 ${c.index}】${c.title}\n${content.slice(0, size)}${content.length > size ? `\n请用 read_chapter 继续读取索引 ${c.index}，offset 从 ${size} 开始。` : ""}`;
+        }).join("\n\n");
+        const task = `作品《${req.source.title}》\n原文素材开始\n${text}\n原文素材结束\n
 请直接提交索引 ${[...remaining].join("、")} 的试读初稿。每章聚焦一个最有戏的选择及其后果，写成一场能独立表演的短戏。先写场名和关键动作、原著对白，再补充必要前因和余波。其余枝节留给后续扩写。只有独立主线才另分场，避免逐段搬运。材料残缺可标待核对。
 用户的具体要求优先：${req.adaptation.style} ${req.adaptation.audience} ${req.adaptation.notes.join("\n")}\n${req.instruction ?? ""}`;
-      emit?.({ type: "reading", chapters: [...remaining], title: block[0].title });
-      const stats = await runSession({
-        ...model, ...activity, task, system, signal: stop, fuelBudget: budget,
-        outputTool: { name: sceneTool.name, id: crypto.randomUUID() },
-        handlers: [...readers, { info: sceneTool, run(args) {
-          stop.throwIfAborted();
-          const before = remaining.size;
-          const { changes, deferred } = write(args, remaining);
-          completed += before - remaining.size - deferred.length;
-          emit?.({ type: "draft", changes, deferred, completed, total: pending.length });
-          return { text: JSON.stringify({ remaining: [...remaining], written: changes.scenes.length, deferred: deferred.length }) };
-        } }],
-        complete: () => !remaining.size,
-        nextStep: () => `请按指定的 JSON 结构提交索引 ${[...remaining].join(", ")} 的场景，或在 deferred 中标明缺乏依据的章节。`,
-      }).catch((error: unknown) => {
-        if (!(error instanceof InterruptedResponse)) throw error;
-        // A partial write is already in the project. Requeue only the missing chapters, individually.
-        const missing = block.filter(c => remaining.has(c.index));
-        if (block.length > 1) queue.push(...missing.map(c => [c]));
-        else interrupted.push(...missing);
-        return null;
-      });
-      if (stats) {
-        trace.turns += stats.turns;
-        trace.toolCalls += stats.toolCalls;
+        emit?.({ type: "reading", chapters: [...remaining], title: block[0].title });
+        const stats = await runSession({
+          ...model, ...activity, task, system, signal: stop, fuelBudget: budget,
+          outputTool: { name: sceneTool.name, id: crypto.randomUUID() },
+          handlers: [...readers, { info: sceneTool, run(args) {
+            stop.throwIfAborted();
+            const before = remaining.size;
+            const { changes, deferred } = write(args, remaining);
+            onMutate?.();
+            completed += before - remaining.size - deferred.length;
+            emit?.({ type: "draft", changes, deferred, completed, total: pending.length });
+            return { text: JSON.stringify({ remaining: [...remaining], written: changes.scenes.length, deferred: deferred.length }) };
+          } }],
+          complete: () => !remaining.size,
+          nextStep: () => `请按指定的 JSON 结构提交索引 ${[...remaining].join(", ")} 的场景，或在 deferred 中标明缺乏依据的章节。`,
+        }).catch((error: unknown) => {
+          if (!(error instanceof InterruptedResponse)) throw error;
+          // A partial write is already in the project. Requeue only the missing chapters, individually.
+          const missing = block.filter(c => remaining.has(c.index));
+          if (block.length > 1) queue.push(...missing.map(c => [c]));
+          else interrupted.push(...missing);
+          return null;
+        });
+        if (stats) {
+          trace.turns += stats.turns;
+          trace.toolCalls += stats.toolCalls;
+        }
       }
+    } catch (error) {
+      abort.abort();
+      throw error;
     }
   }
+  const workers = Array.from({ length: Math.min(queue.length, limits.maxDraftConcurrency) }, () => worker());
   try {
-    await Promise.all(Array.from({ length: Math.min(queue.length, limits.maxDraftConcurrency) }, worker));
+    await Promise.all(workers);
   } catch (error) {
     abort.abort();
+    await Promise.allSettled(workers);
     if (signal?.aborted) {
       if (signal.reason instanceof GenerationError) throw signal.reason;
       throw error;

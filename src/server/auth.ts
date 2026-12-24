@@ -219,7 +219,10 @@ export async function authenticateRequest(
 
 export function isTrustedProxyEnabled(): boolean {
   const value = process.env.SCRIPTFORGE_TRUST_PROXY?.trim().toLowerCase();
-  return value === "true" || value === "1";
+  if (value === "false" || value === "0") return false;
+  if (value === "true" || value === "1") return true;
+  const mode = process.env.SCRIPTFORGE_TRUSTED_PROXY?.trim().toLowerCase();
+  return mode === "cloudflare" || mode === "xff";
 }
 
 export function getRightmostHeaderValue(headerValue: string | null): string | null {

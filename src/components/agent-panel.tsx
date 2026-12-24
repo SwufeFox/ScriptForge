@@ -75,6 +75,7 @@ function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "statu
 function Timestamp({ time }: { time?: number }) {
   if (!time) return null;
   const date = new Date(time);
+  if (Number.isNaN(date.getTime())) return null;
   return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{formatHistoryTime(date)}</time>;
 }
 
@@ -191,7 +192,7 @@ export const AgentPanel = memo(function AgentPanel(props: AgentPanelProps) {
   const running = Boolean(status);
   const latest = conversation.at(-1);
   const wasRunning = useRef(false);
-  const wasOpen = useRef(open);
+  const wasOpen = useRef(false);
   const autoOpenedRef = useRef(false);
   const dismissHistory = useCallback(() => {
     setOpen(false);
@@ -250,7 +251,13 @@ export const AgentPanel = memo(function AgentPanel(props: AgentPanelProps) {
     };
   }, [open, dismissHistory, setOpen, historyButtonRef]);
   return <footer ref={dockRef} className="agent-dock" aria-label="编剧助手" data-running={running || undefined}
-    onKeyDown={event => { if (event.key === "Escape" && !open) unpin(); }}>
+    onKeyDown={event => {
+      if (event.key === "Escape" && !open && pinned) {
+        event.preventDefault();
+        event.stopPropagation();
+        unpin();
+      }
+    }}>
     <div className="agent-column">
       {open && <History {...props} historyRef={historyRef} onDismiss={dismissHistory} onReedit={reedit} />}
       {running && !open && <Activity status={status} stream={stream} live={live} pinned={pinned} />}

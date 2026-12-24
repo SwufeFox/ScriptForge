@@ -295,8 +295,14 @@ export function createLiveOutput() {
       if (!following) settled?.();
     },
     start(scope: AgentTarget | undefined, project: ScreenplayDocument | undefined, follow: boolean) {
+      settled?.();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
       cancelFlush();
       detachVisibility();
+      previous = credit = lastPaint = deadline = 0;
+      calls.clear();
+      descriptions.clear();
       target = scope;
       entityNames.clear();
       if (project) {

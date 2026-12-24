@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 
 const PACKAGE_NAME = "@appica/ui-react";
 const SCAN_DIRS = ["app", "src"];
@@ -118,110 +119,156 @@ function walkSourceFiles(dirPath, results = []) {
   return results;
 }
 
-function parseNamedSpecifiers(clause) {
-  const names = [];
-  for (const rawPart of clause.split(",")) {
-    const part = rawPart.trim();
-    if (!part) continue;
-    if (/^type\s+/.test(part)) continue;
-    const match = /^([A-Za-z_$][\w$]*)(?:\s+as\s+[A-Za-z_$][\w$]*)?$/.exec(part);
-    if (match) {
-      names.push(match[1]);
-    }
-  }
-  return names;
+function isAppicaSpecifier(specifier) {
+  return specifier === PACKAGE_NAME || specifier.startsWith(`${PACKAGE_NAME}/`);
+}
+
+function visitAst(node, visitor) {
+  visitor(node);
+  ts.forEachChild(node, (child) => visitAst(child, visitor));
 }
 
 /**
  * Extracts `@appica/ui-react` subpath imports and root barrel symbol imports
- * from a single JS/TS source file.
+ * from a single JS/TS source file using the TypeScript AST parser.
  */
 export function extractAppicaImports(source) {
-  const code = stripComments(source);
+  const sourceFile = ts.createSourceFile(
+    "source.tsx",
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TSX,
+  );
   const subpaths = new Set();
   const barrelSymbols = new Set();
   let hasNamespaceBarrelImport = false;
 
-  // Static import / export ... from "@appica/ui-react..."
-  const staticFromRe =
-    /\b(import|export)\s+(type\s+)?([\s\S]*?)\s+from\s+["'](@appica\/ui-react(?:\/[^"']+)?)["']/g;
-  let match;
-  while ((match = staticFromRe.exec(code)) !== null) {
-    const isTypeOnly = Boolean(match[2]);
-    const clause = match[3].trim();
-    const specifier = match[4];
-    if (isTypeOnly) continue;
-
+  const recordDynamic = (specifier) => {
+    if (!isAppicaSpecifier(specifier)) return;
     if (specifier === PACKAGE_NAME) {
-      if (clause.startsWith("*")) {
-        hasNamespaceBarrelImport = true;
-        continue;
+      hasNamespaceBarrelImport = true;
+    } else {
+      subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
+    }
+  };
+
+  visitAst(sourceFile, (node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const specifier = node.moduleSpecifier.text;
+      if (!isAppicaSpecifier(specifier)) return;
+
+      const clause = node.importClause;
+      if (!clause) {
+        // Side-effect import: import "@appica/ui-react/..."
+        recordDynamic(specifier);
+        return;
       }
-      const braceMatch = /\{([\s\S]*?)\}/.exec(clause);
-      if (braceMatch) {
-        const valueNames = parseNamedSpecifiers(braceMatch[1]);
-        for (const name of valueNames) {
-          barrelSymbols.add(name);
+      if (clause.isTypeOnly) return;
+
+      if (specifier === PACKAGE_NAME) {
+        if (clause.namedBindings) {
+          if (ts.isNamespaceImport(clause.namedBindings)) {
+            hasNamespaceBarrelImport = true;
+          } else if (ts.isNamedImports(clause.namedBindings)) {
+            for (const element of clause.namedBindings.elements) {
+              if (element.isTypeOnly) continue;
+              barrelSymbols.add((element.propertyName ?? element.name).text);
+            }
+          }
         }
+        return;
       }
-    } else {
-      // Check if clause is purely named type imports: `{ type Foo, type Bar }`
-      if (clause.startsWith("{") && clause.endsWith("}")) {
-        const valueNames = parseNamedSpecifiers(clause.slice(1, -1));
-        if (valueNames.length === 0) continue;
+
+      // Subpath import: skip only if purely type-only named specifiers with no default import
+      const hasDefaultValue = Boolean(clause.name);
+      const hasNamespaceValue = Boolean(clause.namedBindings && ts.isNamespaceImport(clause.namedBindings));
+      const hasNamedValue = Boolean(
+        clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.some((element) => !element.isTypeOnly),
+      );
+      if (hasDefaultValue || hasNamespaceValue || hasNamedValue) {
+        subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
       }
-      subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
+      return;
     }
-  }
 
-  // Side-effect imports: import "@appica/ui-react/..."
-  const sideEffectRe = /\bimport\s+["'](@appica\/ui-react(?:\/[^"']+)?)["']/g;
-  while ((match = sideEffectRe.exec(code)) !== null) {
-    const specifier = match[1];
-    if (specifier === PACKAGE_NAME) {
-      hasNamespaceBarrelImport = true;
-    } else {
-      subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
-    }
-  }
+    if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      if (node.isTypeOnly) return;
+      const specifier = node.moduleSpecifier.text;
+      if (!isAppicaSpecifier(specifier)) return;
 
-  // Dynamic import() / require() with string literal
-  const dynamicRe =
-    /\b(?:import|require)\s*\(\s*["'](@appica\/ui-react(?:\/[^"']+)?)["']\s*\)/g;
-  while ((match = dynamicRe.exec(code)) !== null) {
-    const specifier = match[1];
-    if (specifier === PACKAGE_NAME) {
-      hasNamespaceBarrelImport = true;
-    } else {
-      subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
+      const exportClause = node.exportClause;
+      if (specifier === PACKAGE_NAME) {
+        if (!exportClause || ts.isNamespaceExport(exportClause)) {
+          hasNamespaceBarrelImport = true;
+        } else if (ts.isNamedExports(exportClause)) {
+          for (const element of exportClause.elements) {
+            if (element.isTypeOnly) continue;
+            barrelSymbols.add((element.propertyName ?? element.name).text);
+          }
+        }
+        return;
+      }
+
+      if (
+        !exportClause ||
+        ts.isNamespaceExport(exportClause) ||
+        (ts.isNamedExports(exportClause) &&
+          exportClause.elements.some((element) => !element.isTypeOnly))
+      ) {
+        subpaths.add(specifier.slice(PACKAGE_NAME.length + 1));
+      }
+      return;
     }
-  }
+
+    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const firstArg = node.arguments[0];
+      if (!ts.isStringLiteralLike(firstArg)) return;
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if (isDynamicImport || isRequire) {
+        recordDynamic(firstArg.text);
+      }
+    }
+  });
 
   return { subpaths, barrelSymbols, hasNamespaceBarrelImport };
 }
 
 function parseBarrelExportMap(indexJsPath) {
-  const code = stripComments(fs.readFileSync(indexJsPath, "utf8"));
+  const source = fs.readFileSync(indexJsPath, "utf8");
+  const sourceFile = ts.createSourceFile(
+    indexJsPath,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
   const exportMap = new Map();
   const reexportFiles = new Set();
 
-  const namedExportRe =
-    /\bexport\s+\{([\s\S]*?)\}\s+from\s+["']([^"']+)["']/g;
-  let match;
-  while ((match = namedExportRe.exec(code)) !== null) {
-    const clause = match[1];
-    const target = match[2];
+  for (const stmt of sourceFile.statements) {
+    if (
+      !ts.isExportDeclaration(stmt) ||
+      !stmt.moduleSpecifier ||
+      !ts.isStringLiteralLike(stmt.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const target = stmt.moduleSpecifier.text;
     if (target.startsWith(".")) {
       reexportFiles.add(target);
     }
-    for (const rawPart of clause.split(",")) {
-      const part = rawPart.trim();
-      if (!part) continue;
-      const aliasMatch =
-        /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(part);
-      if (!aliasMatch) continue;
-      const exportedName = aliasMatch[2] ?? aliasMatch[1];
-      exportMap.set(exportedName, target);
+    if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const element of stmt.exportClause.elements) {
+        exportMap.set(element.name.text, target);
+      }
     }
   }
 
@@ -247,20 +294,39 @@ function resolveDistFile(baseFile, relativeSpecifier) {
 }
 
 function extractRelativeSpecifiers(jsSource) {
-  const code = stripComments(jsSource);
+  const sourceFile = ts.createSourceFile(
+    "module.js",
+    jsSource,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
   const specifiers = new Set();
 
-  const fromRe =
-    /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.\.?\/[^"']+)["']/g;
-  let match;
-  while ((match = fromRe.exec(code)) !== null) {
-    specifiers.add(match[1]);
-  }
+  const record = (specifier) => {
+    if (specifier.startsWith("./") || specifier.startsWith("../")) {
+      specifiers.add(specifier);
+    }
+  };
 
-  const dynamicRe = /\bimport\s*\(\s*["'](\.\.?\/[^"']+)["']\s*\)/g;
-  while ((match = dynamicRe.exec(code)) !== null) {
-    specifiers.add(match[1]);
-  }
+  visitAst(sourceFile, (node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      record(node.moduleSpecifier.text);
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      record(node.arguments[0].text);
+    }
+  });
 
   return specifiers;
 }

@@ -287,6 +287,9 @@ ${declarations.filter(t => t !== output).map(t => `${t.name} ${t.description} ${
           const lines = (pending + (value ?? "")).split(/\r?\n/);
           pending = done ? "" : lines.pop()!;
           for (const line of lines) {
+            if (signal?.aborted) {
+              signal.throwIfAborted();
+            }
             if (!line.startsWith("data:")) continue;
             const payload = line.slice(5).trim();
             if (!payload || payload === "[DONE]") continue;

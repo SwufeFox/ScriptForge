@@ -186,6 +186,7 @@ export interface NodePositionStore {
   setPositions: (next: Record<string, NodePos>, options?: { resetCache?: boolean }) => void;
   updatePosition: (id: string, pos: NodePos) => void;
   nudgePosition: (id: string, dx: number, dy: number) => void;
+  deletePosition: (id: string) => void;
   subscribe: (listener: () => void) => () => void;
   subscribeEntity: (id: string, listener: () => void) => () => void;
 }
@@ -270,6 +271,27 @@ export function createNodePositionStore(
       const nextPos = { x: current.x + dx, y: current.y + dy };
       positions = { ...positions, [id]: nextPos };
       cachedPositions = { ...cachedPositions, [id]: nextPos };
+      notifyAll();
+      notifyEntity(id);
+    },
+
+    deletePosition(id: string) {
+      const hadPos = Object.prototype.hasOwnProperty.call(positions, id);
+      const hadCached = Object.prototype.hasOwnProperty.call(cachedPositions, id);
+      if (!hadPos && !hadCached) return;
+      if (hadPos) {
+        const { [id]: _removed, ...rest } = positions;
+        positions = rest;
+      }
+      if (hadCached) {
+        const { [id]: _removedCached, ...restCached } = cachedPositions;
+        cachedPositions = restCached;
+      }
+      if (positionedIds.has(id)) {
+        const nextIds = new Set(positionedIds);
+        nextIds.delete(id);
+        positionedIds = nextIds;
+      }
       notifyAll();
       notifyEntity(id);
     },

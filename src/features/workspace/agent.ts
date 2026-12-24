@@ -51,7 +51,7 @@ function initialDocument(payload: GenerateRequest): ScreenplayDocument {
     adaptation: {
       style: payload.adaptation.style.trim() || "标准剧本",
       ...(payload.adaptation.audience ? { audience: payload.adaptation.audience } : {}),
-      notes: payload.adaptation.notes,
+      notes: [...payload.adaptation.notes],
     },
     scenes: [],
     relations: [],
@@ -210,24 +210,33 @@ export async function runStreamWithHydration(
 ): Promise<{ result: StreamDoneResponse; payload: GenerateRequest; retried: boolean }> {
   const stream = options.streamFn ?? streamScreenplay;
   let activePayload = initialPayload;
-  let retried = false;
+  let retries = 0;
 
   while (true) {
     try {
       const result = await stream(activePayload, { signal: options.signal, onEvent: options.onEvent });
-      return { result, payload: activePayload, retried };
+      return { result, payload: activePayload, retried: retries > 0 };
     } catch (error) {
       if (
         !options.signal?.aborted &&
-        !retried &&
+        retries < 2 &&
         !options.hasMutated() &&
         isNeedSourceError(error)
       ) {
-        const resolvedBook = options.book ?? (options.rawText ? parseManuscript(options.rawText) : undefined);
+        const requestedHasOmitted =
+          error.chapterIndexes === "all"
+            ? activePayload.source.chapters.some((chapter) => chapter.content_omitted)
+            : error.chapterIndexes.some((idx) =>
+                activePayload.source.chapters.some((chapter) => chapter.index === idx && chapter.content_omitted),
+              );
+        const resolvedBook = requestedHasOmitted
+          ? options.book ?? (options.rawText ? parseManuscript(options.rawText) : undefined)
+          : undefined;
         if (resolvedBook) {
+          const targetIndexes: number[] | "all" = retries === 0 ? error.chapterIndexes : "all";
           const hydrated = hydrateRequestChapters(
             activePayload,
-            error.chapterIndexes,
+            targetIndexes,
             resolvedBook,
             options.project ?? activePayload.project,
           );
@@ -235,9 +244,9 @@ export async function runStreamWithHydration(
             (chapter, index) => !chapter.content_omitted && activePayload.source.chapters[index]?.content_omitted,
           );
           if (didHydrate) {
-            retried = true;
+            retries++;
             activePayload = hydrated;
-            options.onRetry?.(activePayload, error.chapterIndexes);
+            options.onRetry?.(activePayload, targetIndexes);
             continue;
           }
         }
@@ -258,7 +267,10 @@ export function useAgent(
   const [reading, setReading] = useState(new Set<number>());
   const [stream, setStream] = useState<{ id: number; text: string }[]>([]);
   const [live] = useState(createLiveOutput);
-  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => () => {
+    controller.current?.abort();
+    live.clear();
+  }, [live]);
   // Retire the live surface in the same paint as the selected, committed scene.
   useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
@@ -373,12 +385,7 @@ export function useAgent(
         case "draft": {
           hasMutated = true;
           reviewed += event.deferred.length;
-          const { title, author, chapters } = activePayload.source;
-          current = applyDraft(current ?? {
-            version: "1.0", source: { title, author, language: "zh-CN", chapter_count: chapters.length,
-              chapters: chapters.map(({ content: _content, content_omitted: _omitted, ...chapter }) => chapter) },
-            adaptation: activePayload.adaptation, scenes: [], relations: [], entities: [],
-          }, event);
+          current = applyDraft(current ?? initialDocument(activePayload), event);
           for (const scene of event.changes.scenes) for (const index of scene.source_chapters) activeChapters.delete(index);
           for (const { index } of event.deferred) activeChapters.delete(index);
           setReading(new Set(activeChapters));
@@ -418,9 +425,16 @@ export function useAgent(
           activePayload = nextPayload;
           reviewed = 0;
           latestScene = undefined;
+          operation = "";
+          activeChapters.clear();
+          if (activePayload.context?.chapter) activeChapters.add(activePayload.context.chapter);
+          setReading(new Set(activeChapters));
+          setStream([]);
+          setTouched(undefined);
           record = { ...record, actions: [], sceneIds: [] };
           live.start(target, activePayload.project, request.kind === "adapt" || target?.kind === "source" || target?.kind === "scene");
           setStatus("正在补充原文章节…");
+          publish();
         },
       });
       await live.settle(ctrl.signal);

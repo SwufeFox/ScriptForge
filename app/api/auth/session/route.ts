@@ -8,6 +8,7 @@ import {
   getAuthSecret,
   getSessionTtlSeconds,
   verifyRawSecret,
+  verifySignedToken,
 } from "@/server/auth";
 import { GenerationError, RequestValidationError } from "@/server/errors";
 import { formatByteLimit } from "@/server/limits";
@@ -93,9 +94,8 @@ export async function POST(request: Request) {
   const sessionTtlSec = getSessionTtlSeconds();
   const renewThresholdSec = Math.min(SESSION_RENEW_THRESHOLD_SEC, Math.floor(sessionTtlSec / 2));
   const existingCookie = extractSessionCookie(request);
-  const existingAuth = existingCookie ? await authenticateRequest(request, secret, nowMs) : null;
-  const remainingSec =
-    existingAuth && existingAuth.method === "cookie" ? existingAuth.payload.exp - nowSec : 0;
+  const existingPayload = existingCookie ? await verifySignedToken(existingCookie, secret, nowMs) : null;
+  const remainingSec = existingPayload ? existingPayload.exp - nowSec : 0;
   const shouldReuseSession = Boolean(existingCookie && remainingSec > renewThresholdSec);
 
   const signedToken = shouldReuseSession

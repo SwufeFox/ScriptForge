@@ -247,21 +247,28 @@ export function attachSelectionListeners({
         ? (rawTarget as Element)
         : (rawTarget as Node | null)?.parentElement;
     if (!targetEl?.closest("main")) return;
+    clear();
     dragging = true;
-    cancelScheduled();
   };
 
-  const onPointerUp = () => {
+  const finishDrag = (immediate: boolean) => {
     if (!dragging) return;
     dragging = false;
     cancelScheduled();
-    show();
+    if (immediate) show();
+    else scheduleShow();
   };
 
-  const onPointerCancel = () => {
-    if (!dragging) return;
-    dragging = false;
-    cancelScheduled();
+  const onPointerUp = () => finishDrag(true);
+
+  const onPointerCancel = () => finishDrag(false);
+
+  const onWindowBlur = () => finishDrag(false);
+
+  const onPointerMove = (event: PointerEvent) => {
+    if (dragging && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+      finishDrag(false);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -291,6 +298,8 @@ export function attachSelectionListeners({
   doc.addEventListener("scroll", clear, true);
   win.addEventListener("pointerup", onPointerUp);
   win.addEventListener("pointercancel", onPointerCancel);
+  win.addEventListener("pointermove", onPointerMove);
+  win.addEventListener("blur", onWindowBlur);
   win.addEventListener("resize", clear);
 
   return () => {
@@ -303,6 +312,8 @@ export function attachSelectionListeners({
     doc.removeEventListener("scroll", clear, true);
     win.removeEventListener("pointerup", onPointerUp);
     win.removeEventListener("pointercancel", onPointerCancel);
+    win.removeEventListener("pointermove", onPointerMove);
+    win.removeEventListener("blur", onWindowBlur);
     win.removeEventListener("resize", clear);
   };
 }

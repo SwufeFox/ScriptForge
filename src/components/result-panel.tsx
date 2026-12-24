@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Textarea } from "@appica/ui-react/textarea";
@@ -40,7 +40,7 @@ const TextTabEditor = memo(function TextTabEditor({
   return <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 px-4 py-5">
     <div className="flex items-center justify-between">
       <h1 className="book-type text-xl font-semibold text-foreground-intense">剧本文本</h1>
-      <CopyButton copiedLabel="已复制" label="复制" size="sm" value={draft.value} variant="ghost">复制</CopyButton>
+      <CopyButton copiedLabel="已复制" disabled={writing && !draft.value} label="复制" size="sm" value={draft.value} variant="ghost">复制</CopyButton>
     </div>
     <Field className="flex min-h-0 flex-1 flex-col" invalid={Boolean(textError)}>
       <FieldLabel className="sr-only">整份剧本文本</FieldLabel>
@@ -77,37 +77,78 @@ interface ResultPanelProps {
   onChange: (doc: ScreenplayDocument) => void;
   onGraph: (target?: AgentTarget) => void;
   draftController?: DraftController;
+  resetKey?: number;
 }
 
-export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph, draftController }: ResultPanelProps) {
+export const ResultPanel = memo(function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, onTextBlur, selected, onSelect, chapter, writing, touched, onChange, onGraph, draftController, resetKey }: ResultPanelProps) {
   const [entity, setEntity] = useState<string | null>(null);
   const [relation, setRelation] = useState<string | null>(null);
-  const entitiesRef = useRef(screenplay.entities);
-  entitiesRef.current = screenplay.entities;
+
+  useEffect(() => {
+    setEntity(null);
+    setRelation(null);
+  }, [resetKey]);
+
+  useEffect(() => {
+    if (active !== "graph") {
+      setEntity(null);
+      setRelation(null);
+      return;
+    }
+    if (entity) {
+      const found = screenplay.entities.find(item => item.id === entity);
+      if (found) {
+        onGraph({ kind: "entity", id: found.id, label: found.name || found.id });
+      } else {
+        setEntity(null);
+        onGraph(undefined);
+      }
+      return;
+    }
+    if (relation) {
+      const rel = screenplay.relations.find(item => item.id === relation);
+      if (rel) {
+        onGraph({
+          kind: "relation",
+          id: rel.id,
+          label: `${getEntityLabel(screenplay.entities, rel.from)} · ${rel.type} · ${getEntityLabel(screenplay.entities, rel.to)}`,
+        });
+      } else {
+        setRelation(null);
+        onGraph(undefined);
+      }
+      return;
+    }
+    onGraph(undefined);
+  }, [active, entity, relation, screenplay.entities, screenplay.relations, onGraph]);
 
   const chooseEntity = useCallback((id: string | null) => {
     setEntity(id);
     if (id) setRelation(null);
-    onGraph(id ? { kind: "entity", id, label: getEntityLabel(entitiesRef.current, id) } : undefined);
-  }, [onGraph]);
+  }, []);
 
-  const handleInspectEntity = useCallback((id: string) => {
-    chooseEntity(id);
-    onTab("graph");
-  }, [chooseEntity, onTab]);
-
-  function chooseRelation(id: string | null) {
+  const chooseRelation = useCallback((id: string | null) => {
     setRelation(id);
     if (id) setEntity(null);
-    const rel = screenplay.relations.find(r => r.id === id);
-    onGraph(rel ? { kind: "relation", id: rel.id, label: `${getEntityLabel(screenplay.entities, rel.from)} · ${rel.type} · ${getEntityLabel(screenplay.entities, rel.to)}` } : undefined);
-  }
+  }, []);
+
+  const handleInspectEntity = useCallback((id: string) => {
+    setEntity(id);
+    setRelation(null);
+    onTab("graph");
+  }, [onTab]);
+
+  const handleJumpToScene = useCallback((id: string) => {
+    onSelect(id);
+    onTab("script");
+  }, [onSelect, onTab]);
+
   return <TooltipProvider delay={300}><div className="result-room">
     {active === "script" ? <ScriptStudio screenplay={screenplay} selectedSceneId={selected} onSelectScene={onSelect} onChange={onChange} touched={touched}
       chapter={chapter} onReadChapter={onReadChapter} onInspectEntity={handleInspectEntity} draftController={draftController} />
     : active === "graph" ? <StoryGraph screenplay={screenplay} selectedEntityId={entity} selectedRelationId={relation}
       onSelectEntity={chooseEntity} onSelectRelation={chooseRelation} onChange={onChange} touched={touched}
-      onJumpToScene={id => { onSelect(id); onTab("script"); }} />
+      onJumpToScene={handleJumpToScene} />
     : <TextTabEditor text={text} textError={textError} writing={writing} onCommit={onText} onBlur={onTextBlur} draftController={draftController} />}
   </div></TooltipProvider>;
 });

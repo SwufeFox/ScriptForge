@@ -793,17 +793,54 @@ export function buildTools(
       },
       (args) => {
         const requestedId = asString(args.id).trim();
-        const existing = requestedId ? state.scenes.find((item) => item.id === requestedId) : undefined;
-        const title = args.title === undefined ? existing?.title : asString(args.title).trim();
-        const indexes = args.source_chapters === undefined ? existing?.source_chapters : asNumberArray(args.source_chapters);
-        if (!title || !indexes?.length) return fail("新场景需要标题和来源章节。");
-        if (args.beats === undefined && !existing || args.beats !== undefined && !Array.isArray(args.beats)) return fail("新场景需要动作或对白，没有依据时可用 mark_unresolved。");
-        const sluglineArg = args.slugline === null ? {} : { ...existing?.slugline, ...asProperties(args.slugline) };
-        const notesArg = { ...existing?.notes, ...asProperties(args.notes) };
+        const existingCheck = requestedId ? state.scenes.find((item) => item.id === requestedId) : undefined;
+        const title = args.title === undefined ? existingCheck?.title : asString(args.title).trim();
+        const indexesArg = args.source_chapters === undefined ? existingCheck?.source_chapters : asNumberArray(args.source_chapters);
+        if (!title || !indexesArg?.length) return fail("新场景需要标题和来源章节。");
+        if ((args.beats === undefined && !existingCheck) || (args.beats !== undefined && !Array.isArray(args.beats))) {
+          return fail("新场景需要动作或对白，没有依据时可用 mark_unresolved。");
+        }
+        const previousCheck = existingCheck?.evidence;
+        let resolvedEvidence: ScreenplayScene["evidence"];
+        if (args.quote === undefined) {
+          resolvedEvidence = previousCheck && !indexesArg.includes(previousCheck.chapter_index) ? null : previousCheck;
+        } else {
+          const found = findEvidence(state.chapters, indexesArg, args.quote);
+          if (found) {
+            resolvedEvidence = found;
+          } else if (typeof args.quote === "string" && args.quote.trim()) {
+            const trimmedQuote = args.quote.trim();
+            const omittedIndexes = indexesArg.filter((idx) => {
+              const ch = findChapter(idx);
+              return ch !== undefined && isChapterContentOmitted(ch);
+            });
+            if (
+              previousCheck &&
+              indexesArg.includes(previousCheck.chapter_index) &&
+              previousCheck.quote.replace(/\s/g, "") === trimmedQuote.replace(/\s/g, "")
+            ) {
+              resolvedEvidence = previousCheck;
+            } else if (omittedIndexes.length > 0 && !hasMutated()) {
+              throw new NeedSourceError(omittedIndexes, "核验场景引文需要补充原文章节正文。");
+            } else {
+              resolvedEvidence = null;
+            }
+          } else {
+            resolvedEvidence = null;
+          }
+        }
+        const scenes = ensureWritableCollection(state, "scenes");
+        const writableExisting = requestedId ? scenes.find((item) => item.id === requestedId) : undefined;
+        const indexes = args.source_chapters === undefined ? writableExisting!.source_chapters : indexesArg;
+        const sluglineArg = args.slugline === null ? {} : { ...writableExisting?.slugline, ...asProperties(args.slugline) };
+        const notesArg = { ...writableExisting?.notes, ...asProperties(args.notes) };
         const beatsArg = Array.isArray(args.beats) ? args.beats : [];
-        const previous = existing?.evidence;
+        const evidence =
+          resolvedEvidence && writableExisting?.evidence && resolvedEvidence === previousCheck
+            ? writableExisting.evidence
+            : resolvedEvidence;
         const scene: ScreenplayScene = {
-          id: existing?.id ?? (requestedId || `scene_${String(state.scenes.length + 1).padStart(3, "0")}`),
+          id: writableExisting?.id ?? (requestedId || `scene_${String(scenes.length + 1).padStart(3, "0")}`),
           title,
           source_chapters: indexes,
           slugline: {
@@ -811,12 +848,10 @@ export function buildTools(
             location_id: asString(sluglineArg.location_id) || null,
             time: asString(sluglineArg.time) || null,
           },
-          summary: args.summary === undefined ? existing?.summary ?? null : asString(args.summary) || null,
-          objective: args.objective === undefined ? existing?.objective : asString(args.objective) || null,
-          evidence: args.quote === undefined
-            ? previous && !indexes.includes(previous.chapter_index) ? null : previous
-            : findEvidence(state.chapters, indexes, args.quote),
-          beats: args.beats === undefined && existing ? existing.beats : beatsArg
+          summary: args.summary === undefined ? writableExisting?.summary ?? null : asString(args.summary) || null,
+          objective: args.objective === undefined ? writableExisting?.objective : asString(args.objective) || null,
+          evidence,
+          beats: args.beats === undefined && writableExisting ? writableExisting.beats : beatsArg
             .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
             .map((item) => ({
               type: asString(item.type, "action") as BeatType,
@@ -824,13 +859,11 @@ export function buildTools(
               ...(item.entity_id !== undefined || item.type === "dialogue" ? { entity_id: asString(item.entity_id) || null } : {}),
               ...(item.emotion !== undefined ? { emotion: asString(item.emotion) || null } : {}),
             })),
-          notes: args.notes === undefined ? existing?.notes : args.notes === null ? null : {
+          notes: args.notes === undefined ? writableExisting?.notes : args.notes === null ? null : {
             adaptation_reason: notesArg.adaptation_reason === undefined ? undefined : asString(notesArg.adaptation_reason) || null,
             open_questions: notesArg.open_questions == null ? notesArg.open_questions : asStringArray(notesArg.open_questions),
           },
         };
-        const scenes = ensureWritableCollection(state, "scenes");
-        const writableExisting = existing ? scenes.find((item) => item.id === existing.id) : undefined;
         if (writableExisting) {
           Object.assign(writableExisting, scene);
         } else {
@@ -1352,7 +1385,9 @@ export async function runScreenplayAgent(
         : "请根据查阅到的内容直接回答，或直接调用工具执行修改。",
     });
     if (handoffToDraft) {
-      const draftTrace = await draftChapters(req, state, tools, activity, options.signal, emit, fuelBudget);
+      const draftTrace = await draftChapters(req, state, tools, activity, options.signal, emit, fuelBudget, () => {
+        mutated = true;
+      });
       const issues = validateProject(state, !req.chapter_indexes);
       if (issues.length) throw new GenerationError(issues.join("\n"), 422);
       trace.turns += draftTrace.turns;
@@ -1370,7 +1405,9 @@ export async function runScreenplayAgent(
   const localEdit = Boolean(focused);
   let trace: AgentRunResult["trace"];
   if (adapt && state.chapters.length && !state.rawText) {
-    trace = await draftChapters(req, state, tools, activity, options.signal, emit, fuelBudget);
+    trace = await draftChapters(req, state, tools, activity, options.signal, emit, fuelBudget, () => {
+      mutated = true;
+    });
     const issues = validateProject(state, !req.chapter_indexes);
     if (issues.length) throw new GenerationError(issues.join("\n"), 422);
   } else if (focused && localEdit) {

@@ -18,6 +18,10 @@ interface PropertiesEditorProps {
   owner: AgentTarget;
 }
 
+function hasOwn<T extends object>(record: T, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
 export function PropertiesEditor({
   properties,
   onChange,
@@ -46,13 +50,13 @@ export function PropertiesEditor({
 
   function clearRowState(key: string) {
     setDrafts((prev) => {
-      if (!(key in prev)) return prev;
+      if (!hasOwn(prev, key)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
     });
     setErrors((prev) => {
-      if (!(key in prev)) return prev;
+      if (!hasOwn(prev, key)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -60,6 +64,7 @@ export function PropertiesEditor({
   }
 
   function renameKey(oldKey: string, newKey: string): boolean {
+    if (running) return false;
     const trimmed = newKey.trim();
     if (!trimmed) {
       setErrors((prev) => ({ ...prev, [oldKey]: "属性名不能为空" }));
@@ -69,19 +74,19 @@ export function PropertiesEditor({
       clearRowState(oldKey);
       return true;
     }
-    if (Object.prototype.hasOwnProperty.call(properties, trimmed)) {
+    if (hasOwn(properties, trimmed)) {
       setErrors((prev) => ({ ...prev, [oldKey]: "属性名已存在" }));
       return false;
     }
     setRowKeys((prev) => {
-      const stableKey = prev[oldKey] ?? oldKey;
+      const stableKey = hasOwn(prev, oldKey) ? prev[oldKey] : oldKey;
       const next = { ...prev };
       delete next[oldKey];
       next[trimmed] = stableKey;
       return next;
     });
     setLastValues((prev) => {
-      if (!(oldKey in prev)) return prev;
+      if (!hasOwn(prev, oldKey)) return prev;
       const next = { ...prev };
       next[trimmed] = prev[oldKey];
       delete next[oldKey];
@@ -97,29 +102,32 @@ export function PropertiesEditor({
   }
 
   function updateValue(key: string, raw: string) {
+    if (running) return;
     onChange({ ...properties, [key]: parsePropertyInput(raw) });
   }
 
   function toggleUnknown(key: string, currentValue: JsonValue) {
+    if (running) return;
     if (currentValue !== null) {
       setLastValues((prev) => ({ ...prev, [key]: currentValue }));
       onChange({ ...properties, [key]: null });
       return;
     }
-    const restored = Object.prototype.hasOwnProperty.call(lastValues, key) ? lastValues[key] : "";
+    const restored = hasOwn(lastValues, key) ? lastValues[key] : "";
     onChange({ ...properties, [key]: restored });
   }
 
   function removeKey(key: string) {
+    if (running) return;
     clearRowState(key);
     setRowKeys((prev) => {
-      if (!(key in prev)) return prev;
+      if (!hasOwn(prev, key)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
     });
     setLastValues((prev) => {
-      if (!(key in prev)) return prev;
+      if (!hasOwn(prev, key)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -130,6 +138,7 @@ export function PropertiesEditor({
   }
 
   function addProperty() {
+    if (running) return;
     const newKey = nextPropertyKey(properties);
     if (Object.values(rowKeys).includes(newKey)) {
       setRowKeys((prev) => ({ ...prev, [newKey]: `${newKey}#${nextRowId}` }));
@@ -142,7 +151,7 @@ export function PropertiesEditor({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium text-foreground-muted">{title}</h3>
-        <Button onClick={addProperty} size="sm" type="button" variant="ghost">
+        <Button disabled={running} onClick={addProperty} size="sm" type="button" variant="ghost">
           <Plus data-icon="start" />
           添加
         </Button>
@@ -150,7 +159,8 @@ export function PropertiesEditor({
 
       {entries.length === 0 ? (
         <button
-          className="flex w-full items-center justify-center rounded-lg border border-dashed border-border py-3 text-xs text-foreground-muted transition-colors hover:border-border-strong hover:text-foreground"
+          className="flex w-full items-center justify-center rounded-lg border border-dashed border-border py-3 text-xs text-foreground-muted transition-colors hover:border-border-strong hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+          disabled={running}
           onClick={addProperty}
           type="button"
         >
@@ -159,9 +169,9 @@ export function PropertiesEditor({
       ) : (
         <div className="@container space-y-2">
           {entries.map(([key, value], index) => {
-            const draftValue = drafts[key] ?? key;
-            const keyError = errors[key] ?? "";
-            const rowKey = rowKeys[key] ?? key;
+            const draftValue = hasOwn(drafts, key) ? drafts[key] : key;
+            const keyError = hasOwn(errors, key) ? errors[key] : "";
+            const rowKey = hasOwn(rowKeys, key) ? rowKeys[key] : key;
             const rowNumber = index + 1;
             return (
               <div
@@ -175,11 +185,13 @@ export function PropertiesEditor({
                     <Input
                       className="font-mono text-xs"
                       inputSize="sm"
+                      readOnly={running}
                       value={draftValue}
                       onChange={(event) => {
+                        if (running) return;
                         const nextValue = event.target.value;
                         setDrafts((prev) => ({ ...prev, [key]: nextValue }));
-                        if (errors[key]) {
+                        if (hasOwn(errors, key)) {
                           setErrors((prev) => {
                             const next = { ...prev };
                             delete next[key];
@@ -218,6 +230,7 @@ export function PropertiesEditor({
                   <ToggleButton
                     aria-label={`将${key}标为未知`}
                     className="sf-target-min"
+                    disabled={running}
                     title={value === null ? "取消未知标记" : "标为未知"}
                     size="icon-sm"
                     pressed={value === null}
@@ -228,6 +241,7 @@ export function PropertiesEditor({
                   <Button
                     aria-label={`删除属性 ${key}`}
                     className="sf-target-min text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
+                    disabled={running}
                     onClick={() => removeKey(key)}
                     size="icon-sm"
                     type="button"

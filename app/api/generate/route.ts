@@ -84,8 +84,13 @@ export async function POST(request: Request) {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       function emit(event: AgentStreamEvent) {
-        if (!cancelled.signal.aborted && !closed) {
+        if (cancelled.signal.aborted || closed) return;
+        try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        } catch {
+          closed = true;
+          coalescer?.cancel();
+          cancelled.abort();
         }
       }
       coalescer = createSseCoalescer(emit);
@@ -99,7 +104,16 @@ export async function POST(request: Request) {
         coalescer?.push(event);
       };
       void generateScreenplayStream(req, { signal, onEvent: send })
-        .then((response) => send({ type: "done", response }))
+        .then((response) => {
+          if (timeout.isTimedOut()) {
+            if (!cancelled.signal.aborted && !request.signal.aborted) {
+              emit({ type: "error", message: timeout.error.message });
+            }
+            return;
+          }
+          timeout.clear();
+          send({ type: "done", response });
+        })
         .catch((error: unknown) => {
           const resolved = timeout.isTimedOut() ? timeout.error : error;
           if (resolved instanceof NeedSourceError) {
@@ -117,17 +131,26 @@ export async function POST(request: Request) {
           }
         })
         .finally(() => {
-          request.signal.removeEventListener("abort", onAbort);
-          timeout.signal.removeEventListener("abort", onAbort);
-          if (!cancelled.signal.aborted && !request.signal.aborted && !timeout.isTimedOut() && !closed) {
-            coalescer?.flush();
-          }
-          coalescer?.cancel();
-          timeout.clear();
-          guard.release();
-          if (!cancelled.signal.aborted && !closed) {
+          try {
+            if (!cancelled.signal.aborted && !request.signal.aborted && !timeout.isTimedOut() && !closed) {
+              coalescer?.flush();
+            }
+          } catch {
             closed = true;
-            controller.close();
+          } finally {
+            request.signal.removeEventListener("abort", onAbort);
+            timeout.signal.removeEventListener("abort", onAbort);
+            coalescer?.cancel();
+            timeout.clear();
+            guard.release();
+            if (!cancelled.signal.aborted && !closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+                // ignore close errors when stream is already terminated
+              }
+            }
           }
         });
     },

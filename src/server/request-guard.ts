@@ -29,8 +29,10 @@ interface RateLimitWindowEntry {
 
 interface RateLimitState {
   windows: Map<string, RateLimitWindowEntry>;
+  generateWindows: Map<string, RateLimitWindowEntry>;
   activeStreams: Map<string, number>;
   lastPruneAt: number;
+  lastGeneratePruneAt: number;
 }
 
 const RATE_LIMIT_GLOBAL_KEY = "__scriptforgeRateLimitState";
@@ -40,13 +42,21 @@ function getRateLimitState(): RateLimitState {
   if (!g[RATE_LIMIT_GLOBAL_KEY]) {
     g[RATE_LIMIT_GLOBAL_KEY] = {
       windows: new Map<string, RateLimitWindowEntry>(),
+      generateWindows: new Map<string, RateLimitWindowEntry>(),
       activeStreams: new Map<string, number>(),
       lastPruneAt: 0,
+      lastGeneratePruneAt: 0,
     } satisfies RateLimitState;
   }
   const state = g[RATE_LIMIT_GLOBAL_KEY] as RateLimitState;
+  if (!state.generateWindows) {
+    state.generateWindows = new Map<string, RateLimitWindowEntry>();
+  }
   if (typeof state.lastPruneAt !== "number") {
     state.lastPruneAt = 0;
+  }
+  if (typeof state.lastGeneratePruneAt !== "number") {
+    state.lastGeneratePruneAt = 0;
   }
   return state;
 }
@@ -54,8 +64,10 @@ function getRateLimitState(): RateLimitState {
 export function resetRateLimitStateForTests(): void {
   const state = getRateLimitState();
   state.windows.clear();
+  state.generateWindows.clear();
   state.activeStreams.clear();
   state.lastPruneAt = 0;
+  state.lastGeneratePruneAt = 0;
 }
 
 export function getTrackedWindowCountForTests(): number {
@@ -222,21 +234,25 @@ export function getClientIdentifier(request: Request, suffix = ""): string {
   return normalizedSuffix ? `${resolvedIp}:${normalizedSuffix}` : resolvedIp;
 }
 
-function pruneWindows(state: RateLimitState, now: number): void {
-  if (state.windows.size < MAX_TRACKED_CLIENTS) return;
-  if (state.lastPruneAt !== 0 && now >= state.lastPruneAt && now - state.lastPruneAt < PRUNE_INTERVAL_MS) {
-    return;
+function pruneWindowMap(
+  windows: Map<string, RateLimitWindowEntry>,
+  lastPruneAt: number,
+  now: number,
+): number {
+  if (windows.size < MAX_TRACKED_CLIENTS) return lastPruneAt;
+  if (lastPruneAt !== 0 && now >= lastPruneAt && now - lastPruneAt < PRUNE_INTERVAL_MS) {
+    return lastPruneAt;
   }
-  state.lastPruneAt = now;
-  for (const [key, entry] of state.windows) {
+  for (const [key, entry] of windows) {
     const cutoff = now - entry.windowMs;
     const active = entry.timestamps.filter((ts) => ts > cutoff);
     if (active.length === 0) {
-      state.windows.delete(key);
+      windows.delete(key);
     } else if (active.length !== entry.timestamps.length) {
-      state.windows.set(key, { timestamps: active, windowMs: entry.windowMs });
+      windows.set(key, { timestamps: active, windowMs: entry.windowMs });
     }
   }
+  return now;
 }
 
 function setWindowEntry(
@@ -244,14 +260,21 @@ function setWindowEntry(
   key: string,
   timestamps: number[],
   windowMs: number,
+  protectedKey?: string,
 ): void {
   if (windows.has(key)) {
     windows.delete(key);
   }
   while (windows.size >= MAX_TRACKED_CLIENTS) {
-    const oldestKey = windows.keys().next().value;
-    if (oldestKey === undefined) break;
-    windows.delete(oldestKey);
+    let evictKey: string | undefined;
+    for (const candidate of windows.keys()) {
+      if (candidate !== protectedKey) {
+        evictKey = candidate;
+        break;
+      }
+    }
+    if (evictKey === undefined) break;
+    windows.delete(evictKey);
   }
   windows.set(key, { timestamps, windowMs });
 }
@@ -263,7 +286,7 @@ export function checkSlidingWindowLimit(
   now = Date.now(),
 ): { allowed: true; remaining: number; resetAtSec: number } | { allowed: false; retryAfterSec: number; resetAtSec: number } {
   const state = getRateLimitState();
-  pruneWindows(state, now);
+  state.lastPruneAt = pruneWindowMap(state.windows, state.lastPruneAt, now);
 
   const cutoff = now - windowMs;
   const existing = state.windows.get(bucketKey)?.timestamps ?? [];
@@ -293,11 +316,15 @@ function checkSlidingWindowLimits(
   | { allowed: true }
   | { allowed: false; limit: number; retryAfterSec: number; resetAtSec: number } {
   const state = getRateLimitState();
-  pruneWindows(state, now);
+  state.lastGeneratePruneAt = pruneWindowMap(
+    state.generateWindows,
+    state.lastGeneratePruneAt,
+    now,
+  );
 
   const cutoff = now - windowMs;
   const evaluated = buckets.map((bucket) => {
-    const existing = state.windows.get(bucket.key)?.timestamps ?? [];
+    const existing = state.generateWindows.get(bucket.key)?.timestamps ?? [];
     const active = existing.filter((ts) => ts > cutoff);
     return { ...bucket, active };
   });
@@ -309,7 +336,13 @@ function checkSlidingWindowLimits(
       const retryAfterMs = Math.max(1_000, oldest + windowMs - now);
       const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
       const resetAtSec = Math.ceil((oldest + windowMs) / 1_000);
-      setWindowEntry(state.windows, item.key, item.active, windowMs);
+      setWindowEntry(
+        state.generateWindows,
+        item.key,
+        item.active,
+        windowMs,
+        GLOBAL_GENERATE_BUCKET_KEY,
+      );
       if (!blocking || retryAfterSec > blocking.retryAfterSec) {
         blocking = { limit: item.maxRequests, retryAfterSec, resetAtSec };
       }
@@ -322,7 +355,13 @@ function checkSlidingWindowLimits(
 
   for (const item of evaluated) {
     item.active.push(now);
-    setWindowEntry(state.windows, item.key, item.active, windowMs);
+    setWindowEntry(
+      state.generateWindows,
+      item.key,
+      item.active,
+      windowMs,
+      GLOBAL_GENERATE_BUCKET_KEY,
+    );
   }
   return { allowed: true };
 }

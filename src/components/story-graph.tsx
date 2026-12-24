@@ -455,6 +455,7 @@ interface StoryGraphCanvasProps {
   edgeCurves: EdgeCurve[];
   entityIndex: EntityPreviewIndex;
   degreeMap: Map<string, number>;
+  filterKey: string;
   selectedEntityId: string | null;
   selectedRelationId: string | null;
   connectFromId: string | null;
@@ -470,6 +471,15 @@ interface StoryGraphCanvasProps {
   onEdgeClick: (relId: string) => void;
 }
 
+const NODE_DRAG_THRESHOLD_PX = 3;
+
+function getSvgMeetMetrics(rect: DOMRect) {
+  const scale = Math.min(rect.width / CANVAS_W, rect.height / CANVAS_H) || 1;
+  const offsetX = (rect.width - CANVAS_W * scale) / 2;
+  const offsetY = (rect.height - CANVAS_H * scale) / 2;
+  return { scale, offsetX, offsetY };
+}
+
 const StoryGraphCanvas = memo(function StoryGraphCanvas({
   totalEntityCount,
   filteredEntities,
@@ -477,6 +487,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   edgeCurves,
   entityIndex,
   degreeMap,
+  filterKey,
   selectedEntityId,
   selectedRelationId,
   connectFromId,
@@ -506,12 +517,12 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   zoomRef.current = zoom;
 
   const dragRef = useRef<
-    | { kind: "node"; id: string; moved: boolean }
-    | { kind: "pan"; startX: number; startY: number; originX: number; originY: number }
+    | { kind: "node"; id: string; startX: number; startY: number; moved: boolean; pointerId: number }
+    | { kind: "pan"; startX: number; startY: number; originX: number; originY: number; pointerId: number }
     | null
   >(null);
-
-  const lastLayoutMembershipKeyRef = useRef<string | null>(null);
+  const suppressNextClickIdRef = useRef<string | null>(null);
+  const suppressClickTimerRef = useRef<number | null>(null);
 
   const positions = useSyncExternalStore(
     positionStore.subscribe,
@@ -529,15 +540,34 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     [filteredEntities, visibleRelations],
   );
 
+  const lastLayoutMembershipKeyRef = useRef<string | null>(
+    filteredEntities.every((entity) => Boolean(positionStore.getPosition(entity.id)))
+      ? membershipKey
+      : null,
+  );
+  const lastFilterKeyRef = useRef<string>(filterKey);
+
   useEffect(() => {
     if (lastLayoutMembershipKeyRef.current === membershipKey) return;
     lastLayoutMembershipKeyRef.current = membershipKey;
     const cached = positionStore.getCachedPositions();
     const nextPositions = computeInitialLayout(filteredEntities, visibleRelations, cached);
     positionStore.setPositions(nextPositions);
+  }, [membershipKey, filteredEntities, visibleRelations, positionStore]);
+
+  useEffect(() => {
+    if (lastFilterKeyRef.current === filterKey) return;
+    lastFilterKeyRef.current = filterKey;
     setPan({ x: 0, y: 0 });
     setZoom(1);
-  }, [membershipKey, filteredEntities, visibleRelations, positionStore]);
+  }, [filterKey]);
+
+  useEffect(() => () => {
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+  }, []);
 
   const resetView = useCallback(() => {
     lastLayoutMembershipKeyRef.current = membershipKey;
@@ -634,8 +664,9 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
 
       if (Math.abs(shiftClientX) < 1 && Math.abs(shiftClientY) < 1) return;
 
-      const dx = (shiftClientX / svgRect.width) * CANVAS_W;
-      const dy = (shiftClientY / svgRect.height) * CANVAS_H;
+      const { scale } = getSvgMeetMetrics(svgRect);
+      const dx = shiftClientX / scale;
+      const dy = shiftClientY / scale;
       setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
     },
     [svgRef],
@@ -662,11 +693,12 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
       const svg = svgRef.current;
       if (!svg) return { x: 0, y: 0 };
       const rect = svg.getBoundingClientRect();
-      const scaleX = CANVAS_W / rect.width;
-      const scaleY = CANVAS_H / rect.height;
+      const { scale, offsetX, offsetY } = getSvgMeetMetrics(rect);
+      const viewX = (clientX - rect.left - offsetX) / scale;
+      const viewY = (clientY - rect.top - offsetY) / scale;
       return {
-        x: ((clientX - rect.left) * scaleX - panRef.current.x) / zoomRef.current,
-        y: ((clientY - rect.top) * scaleY - panRef.current.y) / zoomRef.current,
+        x: (viewX - panRef.current.x) / zoomRef.current,
+        y: (viewY - panRef.current.y) / zoomRef.current,
       };
     },
     [svgRef],
@@ -677,24 +709,68 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
       const drag = dragRef.current;
       if (!drag) return;
       if (drag.kind === "node") {
+        if (!drag.moved) {
+          const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+          if (dist < NODE_DRAG_THRESHOLD_PX) return;
+          drag.moved = true;
+          try {
+            svgRef.current?.setPointerCapture?.(drag.pointerId);
+          } catch {
+            // ignore capture failures on synthetic/detached pointers
+          }
+        }
         const pt = toSvgPoint(event.clientX, event.clientY);
-        drag.moved = true;
         positionStore.updatePosition(drag.id, pt);
       } else {
         const svg = svgRef.current;
         if (!svg) return;
         const rect = svg.getBoundingClientRect();
-        const dx = ((event.clientX - drag.startX) / rect.width) * CANVAS_W;
-        const dy = ((event.clientY - drag.startY) / rect.height) * CANVAS_H;
+        const { scale } = getSvgMeetMetrics(rect);
+        const dx = (event.clientX - drag.startX) / scale;
+        const dy = (event.clientY - drag.startY) / scale;
         setPan({ x: drag.originX + dx, y: drag.originY + dy });
       }
     },
     [positionStore, svgRef, toSvgPoint],
   );
 
-  const handlePointerUp = useCallback(() => {
-    dragRef.current = null;
-  }, []);
+  const handlePointerUp = useCallback(
+    (event?: ReactPointerEvent<SVGSVGElement>) => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (!drag) return;
+      if (drag.kind === "node" && drag.moved) {
+        suppressNextClickIdRef.current = drag.id;
+        if (suppressClickTimerRef.current !== null) {
+          window.clearTimeout(suppressClickTimerRef.current);
+        }
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickTimerRef.current = null;
+          suppressNextClickIdRef.current = null;
+        }, 0);
+      }
+      const pointerId = event?.pointerId ?? drag.pointerId;
+      try {
+        if (svgRef.current?.hasPointerCapture?.(pointerId)) {
+          svgRef.current.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore pointer capture release errors
+      }
+    },
+    [svgRef],
+  );
+
+  const handleCanvasNodeClick = useCallback(
+    (id: string) => {
+      if (suppressNextClickIdRef.current === id) {
+        suppressNextClickIdRef.current = null;
+        return;
+      }
+      onNodeClick(id);
+    },
+    [onNodeClick],
+  );
 
   const panCanvas = useCallback((dx: number, dy: number) => {
     setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
@@ -702,7 +778,15 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
 
   const handleNodePointerDown = useCallback((id: string, event: ReactPointerEvent<SVGGElement>) => {
     event.stopPropagation();
-    dragRef.current = { kind: "node", id, moved: false };
+    suppressNextClickIdRef.current = null;
+    dragRef.current = {
+      kind: "node",
+      id,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      pointerId: event.pointerId,
+    };
   }, []);
 
   const handleNodePointerEnter = useCallback((id: string) => {
@@ -842,11 +926,18 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                   startY: event.clientY,
                   originX: panRef.current.x,
                   originY: panRef.current.y,
+                  pointerId: event.pointerId,
                 };
+                try {
+                  event.currentTarget.setPointerCapture?.(event.pointerId);
+                } catch {
+                  // ignore capture failures
+                }
               }
             }}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             onWheel={(event) => {
               event.preventDefault();
               setZoom((z) => Math.max(0.55, Math.min(1.85, z - event.deltaY * 0.0008)));
@@ -970,7 +1061,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                     key={entity.id}
                     minNodeHitRadius={minNodeHitRadius}
                     onNodeBlur={handleItemBlur}
-                    onNodeClick={onNodeClick}
+                    onNodeClick={handleCanvasNodeClick}
                     onNodeFocus={handleItemFocus}
                     onNodeKeyDown={handleNodeKeyDown}
                     onNodePointerDown={handleNodePointerDown}
@@ -1525,6 +1616,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
             {viewMode === "graph" ? (
               <SelectedNodePositionControls
                 entityId={selectedEntity.id}
+                key={selectedEntity.id}
                 positionStore={positionStore}
               />
             ) : null}
@@ -1697,6 +1789,7 @@ export function StoryGraph({
     | null
   >(null);
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasActionsRef = useRef<CanvasActionsHandle | null>(null);
   const listActionsRef = useRef<ListActionsHandle | null>(null);
@@ -1735,18 +1828,39 @@ export function StoryGraph({
     [screenplay.relations],
   );
 
+  const activeConnectFromId =
+    connectFromId && entityIndex.entitiesById.has(connectFromId) ? connectFromId : null;
+
+  useEffect(() => {
+    if (connectFromId && !entityIndex.entitiesById.has(connectFromId)) {
+      setConnectFromId(null);
+    }
+  }, [connectFromId, entityIndex]);
+
   // Auto-reselect newly appearing types when a type filter is active
   useEffect(() => {
     const previous = knownEntityTypesRef.current;
     const added = entityTypes.filter((type) => !previous.has(type));
     knownEntityTypesRef.current = new Set(entityTypes);
     setTypeFilters((current) => {
+      if (current.length === 0) return current;
       const valid = current.filter((type) => entityTypes.includes(type));
       if (valid.length === 0) return valid;
       const withAdded = added.length > 0 ? Array.from(new Set([...valid, ...added])) : valid;
+      if (
+        withAdded.length === current.length &&
+        withAdded.every((item, index) => item === current[index])
+      ) {
+        return current;
+      }
       return withAdded;
     });
   }, [entityTypes]);
+
+  const filterKey = useMemo(
+    () => `${debouncedQuery.trim().toLowerCase()}|${typeFilters.join(",")}`,
+    [debouncedQuery, typeFilters],
+  );
 
   const matches = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
@@ -1835,7 +1949,8 @@ export function StoryGraph({
     visibleRelations,
     selectedEntityId,
     selectedRelationId,
-    connectFromId,
+    connectFromId: activeConnectFromId,
+    pendingDelete,
     onChange,
     onSelectEntity,
     onSelectRelation,
@@ -1849,7 +1964,8 @@ export function StoryGraph({
     visibleRelations,
     selectedEntityId,
     selectedRelationId,
-    connectFromId,
+    connectFromId: activeConnectFromId,
+    pendingDelete,
     onChange,
     onSelectEntity,
     onSelectRelation,
@@ -1907,9 +2023,11 @@ export function StoryGraph({
   const removeEntity = useCallback((id: string) => {
     const { screenplay: doc, selectedEntityId: selId, onChange: emit, onSelectEntity: selEnt } =
       latestRef.current;
+    setConnectFromId((cur) => (cur === id ? null : cur));
+    positionStore.deletePosition(id);
     emit({ ...doc, ...withoutEntity(doc, id) });
     if (selId === id) selEnt(null);
-  }, []);
+  }, [positionStore]);
 
   const removeRelation = useCallback((id: string) => {
     const {
@@ -1926,37 +2044,41 @@ export function StoryGraph({
   }, []);
 
   const confirmDelete = useCallback(() => {
-    setPendingDelete((current) => {
-      if (!current) return null;
-      const { viewMode: activeMode, visibleRelations: activeRelations } = latestRef.current;
-      const activeItems =
-        activeMode === "graph"
-          ? (canvasActionsRef.current?.getItemIds() ?? [])
-          : (listActionsRef.current?.getItemIds() ?? []);
-      const removedIds =
-        current.kind === "entity"
-          ? [
-              `node:${current.id}`,
-              ...activeRelations
-                .filter((rel) => rel.from === current.id || rel.to === current.id)
-                .map((rel) => `edge:${rel.id}`),
-            ]
-          : [`edge:${current.id}`];
+    const {
+      pendingDelete: current,
+      viewMode: activeMode,
+      visibleRelations: activeRelations,
+    } = latestRef.current;
+    if (!current) return;
+    latestRef.current.pendingDelete = null;
+    setPendingDelete(null);
 
-      const survivingCandidates = getSurvivingFocusCandidates(activeItems, removedIds);
-      suppressDialogFinalFocusRef.current = true;
-      queueRestore(
-        [...survivingCandidates, emptyAddEntityButtonRef, addEntityButtonRef],
-        { deferFrames: 2 },
-      );
+    const activeItems =
+      activeMode === "graph"
+        ? (canvasActionsRef.current?.getItemIds() ?? [])
+        : (listActionsRef.current?.getItemIds() ?? []);
+    const removedIds =
+      current.kind === "entity"
+        ? [
+            `node:${current.id}`,
+            ...activeRelations
+              .filter((rel) => rel.from === current.id || rel.to === current.id)
+              .map((rel) => `edge:${rel.id}`),
+          ]
+        : [`edge:${current.id}`];
 
-      if (current.kind === "entity") {
-        removeEntity(current.id);
-      } else {
-        removeRelation(current.id);
-      }
-      return null;
-    });
+    const survivingCandidates = getSurvivingFocusCandidates(activeItems, removedIds);
+    suppressDialogFinalFocusRef.current = true;
+    queueRestore(
+      [...survivingCandidates, emptyAddEntityButtonRef, addEntityButtonRef],
+      { deferFrames: 2 },
+    );
+
+    if (current.kind === "entity") {
+      removeEntity(current.id);
+    } else {
+      removeRelation(current.id);
+    }
   }, [queueRestore, removeEntity, removeRelation]);
 
   const addEntity = useCallback(() => {
@@ -1991,6 +2113,7 @@ export function StoryGraph({
   const addRelation = useCallback((fromId?: string, toId?: string) => {
     const {
       screenplay: doc,
+      entityIndex: idx,
       selectedEntityId: selId,
       onChange: emit,
       onSelectEntity: selEnt,
@@ -2001,7 +2124,10 @@ export function StoryGraph({
       toId ??
       doc.entities.find((item) => item.id !== from)?.id ??
       from;
-    if (!from || !to) return;
+    if (!from || !to || !idx.entitiesById.has(from) || !idx.entitiesById.has(to)) {
+      setConnectFromId(null);
+      return;
+    }
     const id = nextId("rel", doc.relations.map((item) => item.id));
     const relation: ScreenplayRelation = {
       id,
@@ -2076,7 +2202,13 @@ export function StoryGraph({
 
       if (event.key === "Escape") {
         if (event.defaultPrevented) return;
-        if (connectFromId) {
+        const targetNode = event.target;
+        const isWithinGraph =
+          targetNode === document.body ||
+          targetNode === document.documentElement ||
+          (targetNode instanceof Node && Boolean(rootRef.current?.contains(targetNode)));
+        if (!isWithinGraph) return;
+        if (activeConnectFromId) {
           setConnectFromId(null);
           return;
         }
@@ -2106,7 +2238,7 @@ export function StoryGraph({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     pendingDelete,
-    connectFromId,
+    activeConnectFromId,
     selectedEntityId,
     selectedRelationId,
     closeInspector,
@@ -2117,7 +2249,7 @@ export function StoryGraph({
   const hasSelection = Boolean(selectedEntity || selectedRelation);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
+    <div ref={rootRef} className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
       <h1 className="sr-only">关系图谱</h1>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-2 max-lg:basis-full">
@@ -2223,10 +2355,10 @@ export function StoryGraph({
       </div>
 
       <StatusRegion className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
-        {connectFromId ? (
+        {activeConnectFromId ? (
           <>
             <span>
-              正在从 <strong>{getIndexedEntityLabel(entityIndex, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
+              正在从 <strong>{getIndexedEntityLabel(entityIndex, activeConnectFromId)}</strong> 连线 — 点击任意目标节点完成连接
             </span>
             <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
               取消
@@ -2246,11 +2378,12 @@ export function StoryGraph({
         {viewMode === "graph" ? (
           <StoryGraphCanvas
             canvasActionsRef={canvasActionsRef}
-            connectFromId={connectFromId}
+            connectFromId={activeConnectFromId}
             degreeMap={degreeMap}
             edgeCurves={edgeCurves}
             emptyAddEntityButtonRef={emptyAddEntityButtonRef}
             entityIndex={entityIndex}
+            filterKey={filterKey}
             filteredEntities={filteredEntities}
             onAddEntity={addEntity}
             onEdgeClick={handleEdgeClick}

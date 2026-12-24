@@ -165,8 +165,25 @@ export function StatusRegion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectKey, shouldDebounce, debounceMs]);
 
-  const renderedChildren = shouldDebounce ? debouncedChildren : children;
-  const active = hasRenderableContent(renderedChildren);
+  if (shouldDebounce) {
+    const visibleActive = hasRenderableContent(children);
+    const debouncedActive = hasRenderableContent(debouncedChildren);
+    return (
+      <Component className={visibleActive ? className : "sr-only"}>
+        {visibleActive ? <span aria-hidden="true">{children}</span> : null}
+        <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+          {debouncedActive ? (
+            <>
+              {srPrefix ? <span>{srPrefix}</span> : null}
+              {debouncedChildren}
+            </>
+          ) : null}
+        </span>
+      </Component>
+    );
+  }
+
+  const active = hasRenderableContent(children);
 
   return (
     <Component
@@ -178,7 +195,7 @@ export function StatusRegion({
       {active ? (
         <>
           {srPrefix ? <span className="sr-only">{srPrefix}</span> : null}
-          {renderedChildren}
+          {children}
         </>
       ) : null}
     </Component>

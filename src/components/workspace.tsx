@@ -95,6 +95,7 @@ export function Workspace() {
   const dataRef = useRef<Snapshot>(data);
   const errorRef = useRef(error);
   const textErrorRef = useRef(textError);
+  const workspaceEpochRef = useRef(0);
   const parsedManuscriptRef = useRef<{ rawText: string; manuscript: Manuscript } | null>(null);
   const files = useRef<HTMLInputElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
@@ -123,6 +124,7 @@ export function Workspace() {
 
   const commitText = useCallback((value: string) => {
     setPin(undefined);
+    const commitEpoch = ++workspaceEpochRef.current;
     const applyCommit = (loadedFormats: FormatsModule) => {
       const current = dataRef.current;
       const previousText = current.rawEdit ?? (current.document ? loadedFormats.screenplayToToml(current.document) : undefined);
@@ -161,11 +163,13 @@ export function Workspace() {
       return;
     }
     void loadFormats().then(mod => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || workspaceEpochRef.current !== commitEpoch) return;
       setFormats(mod);
       applyCommit(mod);
     }).catch(e => {
-      if (mountedRef.current) setError(getErrorMessage(e));
+      if (mountedRef.current && workspaceEpochRef.current === commitEpoch) {
+        setError(getErrorMessage(e));
+      }
     });
   }, []);
 
@@ -189,9 +193,10 @@ export function Workspace() {
     }
   }, []);
   const showScene = useCallback((id: string) => {
+    scriptDrafts.flushAll();
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
-  }, []);
+  }, [scriptDrafts]);
   const { run, status, touched, reading, stream, live, stop } = useAgent(setData, showScene, handleAgentError);
   const running = Boolean(status);
   const writing = running && conversation.at(-1)?.mode !== "ask";
@@ -275,19 +280,34 @@ export function Workspace() {
     let mounted = true;
     readWorkspace().then(async stored => {
       if (!mounted || !stored) return;
-      setData(stored);
-      if (!stored.reading && stored.document) setView("script");
+      let initialTextError = "";
       if (stored.rawEdit != null) {
-        const mod = await loadFormats();
-        if (!mounted) return;
-        setFormats(mod);
-        try { mod.tomlToScreenplay(stored.rawEdit); }
-        catch (e) {
+        try {
+          const mod = await loadFormats();
+          if (!mounted) return;
+          setFormats(mod);
+          try {
+            mod.tomlToScreenplay(stored.rawEdit);
+          } catch (e) {
+            initialTextError = getErrorMessage(e);
+          }
+        } catch (e) {
+          if (!mounted) return;
           const message = getErrorMessage(e);
-          textErrorRef.current = message;
-          setTextError(message);
-          setView("text");
+          initialTextError = message;
+          setError(message);
         }
+      }
+      if (!mounted) return;
+      workspaceEpochRef.current += 1;
+      textErrorRef.current = initialTextError;
+      dataRef.current = stored;
+      setData(stored);
+      if (initialTextError) {
+        setTextError(initialTextError);
+        setView("text");
+      } else if (!stored.reading && stored.document) {
+        setView("script");
       }
     }).catch(() => { if (mounted) setSaved("failed"); })
       .finally(() => { if (mounted) setReady(true); });
@@ -332,6 +352,7 @@ export function Workspace() {
   }, [live, flushPendingText]);
 
   const replace = useCallback((next: Snapshot) => {
+    workspaceEpochRef.current += 1;
     intakeDrafts.cancelAll();
     scriptDrafts.cancelAll();
     if (parsedManuscriptRef.current?.rawText !== next.draft.rawText) {
@@ -415,10 +436,11 @@ export function Workspace() {
     };
   }, [importFiles]);
 
-  const edit = useCallback((title: string, patch: Partial<Snapshot>) => {
+  const edit = useCallback((title: string, patch: Partial<Snapshot>, previousText?: string) => {
+    workspaceEpochRef.current += 1;
     const time = Date.now();
     const current = dataRef.current;
-    const next = recordChange(current, { ...current, ...patch, undo: null }, { author: "user", title, time });
+    const next = recordChange(current, { ...current, ...patch, undo: null }, { author: "user", title, time }, previousText);
     dataRef.current = next;
     setData(next);
   }, []);
@@ -501,6 +523,10 @@ export function Workspace() {
     if (!before || running) return;
     scriptDrafts.cancelAll();
     const { document, original, rawEdit, turn } = before;
+    const previousText =
+      rawEdit != null && dataRef.current.rawEdit == null && dataRef.current.document && cachedFormats
+        ? cachedFormats.screenplayToToml(dataRef.current.document)
+        : undefined;
     setPin(undefined);
     setGraph(undefined);
     const reading = !document || view === "source";
@@ -508,7 +534,7 @@ export function Workspace() {
     edit("撤回助手改动", { document, original, rawEdit, reading, draft: before.draft ?? draft,
       scene: document?.scenes.find(s => s.id === scene)?.id ?? document?.scenes[0]?.id ?? null,
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
-    });
+    }, previousText);
     setHistoryOpen(false);
   }, [data.undo, running, scriptDrafts, view, edit, draft, scene, conversation]);
 
@@ -541,7 +567,8 @@ export function Workspace() {
       return;
     }
     void loadFormats().then(mod => {
-      if (mountedRef.current) setFormats(mod);
+      if (!mountedRef.current) return;
+      setFormats(mod);
       downloadTextFile(filename, mod.screenplayToToml(doc));
     }).catch(e => {
       if (mountedRef.current) setError(getErrorMessage(e));
@@ -664,7 +691,7 @@ export function Workspace() {
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
           onGraph={handleGraph} onSelect={handleSelectScene} onReadChapter={hasSource ? readChapter : undefined}
-          text={baseText} textError={textError} onText={commitText} writing={writing || (view === "text" && rawEdit == null && !formats)} touched={touched} onChange={changeScript} draftController={scriptDrafts} />}
+          text={baseText} textError={textError} onText={commitText} writing={writing || (view === "text" && !formats)} touched={touched} onChange={changeScript} draftController={scriptDrafts} resetKey={promptReset} />}
       </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}

@@ -19,6 +19,7 @@ import {
   searchable,
   sharedSimplifiedChapterLinesCache,
   sharedSimplifiedCorpusCache,
+  sharedSimplifiedQueryCache,
   type BookSearchClient,
 } from "../lib/book-search";
 import { chapterHeading, paragraphs, type Manuscript } from "../lib/manuscript";
@@ -97,6 +98,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   const [normalizedLinesState, setNormalizedLinesState] = useState<{ chapter: SourceChapterInput; lines: string[] } | null>(null);
   const searchClientRef = useRef<BookSearchClient | null>(null);
   const article = useRef<HTMLDivElement>(null);
+  const prevIndexRef = useRef(index);
   const current = book.chapters[index - 1] ?? book.chapters[0];
   const heading = chapterHeading(current.title);
   const deferredQuery = useDeferredValue(query);
@@ -110,6 +112,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
       searchClientRef.current = createBookSearchClient({
         corpusCache: sharedSimplifiedCorpusCache,
         chapterLinesCache: sharedSimplifiedChapterLinesCache,
+        queryCache: sharedSimplifiedQueryCache,
       });
     }
     return searchClientRef.current;
@@ -138,6 +141,11 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
 
   useEffect(() => {
     if (!searching) return;
+    const cached = sharedSimplifiedQueryCache.get(deferredQuery);
+    if (cached !== undefined) {
+      setNormalizedQueryState({ query: deferredQuery, term: cached });
+      return;
+    }
     let cancelled = false;
     void getSearchClient().normalizeQuery(deferredQuery).then((term) => {
       if (!cancelled && term !== null) {
@@ -167,31 +175,39 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     indexedCorpus?.chapters === book.chapters
       ? indexedCorpus.corpus
       : sharedSimplifiedCorpusCache.get(book.chapters) ?? null;
-  const simplifiedTerm =
-    normalizedQueryState?.query === deferredQuery ? normalizedQueryState.term : null;
   const simplifiedLines =
     normalizedLinesState?.chapter === current
       ? normalizedLinesState.lines
       : sharedSimplifiedChapterLinesCache.get(current) ?? null;
+  const cachedQueryTerm = sharedSimplifiedQueryCache.get(deferredQuery);
+  const simplifiedTerm =
+    normalizedQueryState?.query === deferredQuery
+      ? normalizedQueryState.term
+      : cachedQueryTerm !== undefined
+        ? cachedQueryTerm
+        : null;
+  const settledSimplifiedTerm = simplifiedTerm ?? (searching ? normalizedQueryState?.term ?? null : null);
+  const queryNormalizationPending =
+    searching && Boolean(simplifiedCorpus || simplifiedLines) && simplifiedTerm === null;
 
   const rawCorpus = useMemo(
-    () => (searching && !(simplifiedCorpus && simplifiedTerm) ? getSearchCorpus(book.chapters, null) : null),
-    [book.chapters, searching, simplifiedCorpus, simplifiedTerm],
+    () => (searching && !(simplifiedCorpus && settledSimplifiedTerm) ? getSearchCorpus(book.chapters, null) : null),
+    [book.chapters, searching, simplifiedCorpus, settledSimplifiedTerm],
   );
-  const corpus = simplifiedCorpus && simplifiedTerm ? simplifiedCorpus : rawCorpus;
-  const corpusTerm = simplifiedCorpus && simplifiedTerm ? simplifiedTerm : rawTerm;
+  const corpus = simplifiedCorpus && settledSimplifiedTerm ? simplifiedCorpus : rawCorpus;
+  const corpusTerm = simplifiedCorpus && settledSimplifiedTerm ? settledSimplifiedTerm : rawTerm;
   const visible = useMemo(
     () => (searching && corpus ? filterChapters(book.chapters, corpus, corpusTerm) : book.chapters),
     [book.chapters, corpus, corpusTerm, searching],
   );
 
   const rawNormalizedLines = useMemo(
-    () => (searching && !(simplifiedLines && simplifiedTerm) ? lines.map((line) => searchable(line, null)) : null),
-    [lines, searching, simplifiedLines, simplifiedTerm],
+    () => (searching && !(simplifiedLines && settledSimplifiedTerm) ? lines.map((line) => searchable(line, null)) : null),
+    [lines, searching, simplifiedLines, settledSimplifiedTerm],
   );
-  const activeNormalizedLines = simplifiedLines && simplifiedTerm ? simplifiedLines : rawNormalizedLines;
-  const highlightTerm = simplifiedLines && simplifiedTerm ? simplifiedTerm : rawTerm;
-  const hasSimplifiedHighlights = Boolean(simplifiedLines && simplifiedTerm);
+  const activeNormalizedLines = simplifiedLines && settledSimplifiedTerm ? simplifiedLines : rawNormalizedLines;
+  const highlightTerm = simplifiedLines && settledSimplifiedTerm ? settledSimplifiedTerm : rawTerm;
+  const hasSimplifiedHighlights = Boolean(simplifiedLines && settledSimplifiedTerm);
 
   const content = useMemo(
     () => lines.map((line, i) => <p key={i}>{chapterText(line, activeNormalizedLines?.[i], highlightTerm)}</p>),
@@ -200,11 +216,14 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   const multiple = book.chapters.length > 1;
   useEffect(() => {
     const el = article.current;
+    const chapterChanged = prevIndexRef.current !== index;
+    prevIndexRef.current = index;
     if (!el) return;
+    if (!chapterChanged && queryNormalizationPending) return;
     const match = el.querySelector("mark");
     if (match) match.scrollIntoView({ block: "center" });
     else el.scrollTop = 0;
-  }, [index, highlightTerm, hasSimplifiedHighlights]);
+  }, [index, highlightTerm, hasSimplifiedHighlights, queryNormalizationPending]);
   function pick(next: number) {
     onIndex(next);
     setDrawer(false);
