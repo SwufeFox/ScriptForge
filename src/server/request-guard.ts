@@ -293,11 +293,11 @@ function checkSlidingWindowLimits(
   | { allowed: true }
   | { allowed: false; limit: number; retryAfterSec: number; resetAtSec: number } {
   const state = getRateLimitState();
-  pruneWindows(state, now, windowMs);
+  pruneWindows(state, now);
 
   const cutoff = now - windowMs;
   const evaluated = buckets.map((bucket) => {
-    const existing = state.windows.get(bucket.key) ?? [];
+    const existing = state.windows.get(bucket.key)?.timestamps ?? [];
     const active = existing.filter((ts) => ts > cutoff);
     return { ...bucket, active };
   });
@@ -309,7 +309,7 @@ function checkSlidingWindowLimits(
       const retryAfterMs = Math.max(1_000, oldest + windowMs - now);
       const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
       const resetAtSec = Math.ceil((oldest + windowMs) / 1_000);
-      setWindowEntry(state.windows, item.key, item.active);
+      setWindowEntry(state.windows, item.key, item.active, windowMs);
       if (!blocking || retryAfterSec > blocking.retryAfterSec) {
         blocking = { limit: item.maxRequests, retryAfterSec, resetAtSec };
       }
@@ -322,7 +322,7 @@ function checkSlidingWindowLimits(
 
   for (const item of evaluated) {
     item.active.push(now);
-    setWindowEntry(state.windows, item.key, item.active);
+    setWindowEntry(state.windows, item.key, item.active, windowMs);
   }
   return { allowed: true };
 }
