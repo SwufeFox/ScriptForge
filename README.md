@@ -110,6 +110,8 @@ flowchart LR
    | `SCRIPTFORGE_RATE_LIMIT_MAX` | 否 | `20` | 单个会话在时间窗口内允许的最大 `/api/generate` 请求次数 |
    | `SCRIPTFORGE_RATE_LIMIT_WINDOW_MS` | 否 | `60000` | 限流滑动时间窗口长度（毫秒） |
    | `SCRIPTFORGE_MAX_CONCURRENT_STREAMS` | 否 | `2` | 单个会话允许的最大并发生成流数量 |
+   | `SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX` | 否 | `40`（`2 × 单会话上限`） | 全服务端所有会话在时间窗口内共享的最大 `/api/generate` 请求总次数 |
+   | `SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS` | 否 | `4`（`2 × 单会话上限`） | 全服务端所有会话共享的最大并发生成流总数 |
    | `SCRIPTFORGE_TRUSTED_PROXY` | 否 | `none` | 可信代理 IP 提取模式（`none` / `cloudflare` / `xff`）；默认 `none` 忽略所有代理头防止伪造，Cloudflare 部署设为 `cloudflare`，标准反向代理设为 `xff` |
    | `SCRIPTFORGE_TRUSTED_PROXY_HOPS` | 否 | `1` | `SCRIPTFORGE_TRUSTED_PROXY=xff` 时可信代理跳数（从 `X-Forwarded-For` 右侧按跳数提取真实客户端 IP） |
    | `AGENT_FUEL` | 否 | `200` | 单轮 Agent 最大工具/推理预算 |
@@ -139,7 +141,7 @@ flowchart LR
 
 3. 在 **Build Variables** 与 **Runtime Variables / Secrets** 中配置环境变量：
    - **Build variable**：`NODE_VERSION` = `22`
-   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`、`SCRIPTFORGE_AUTH_SECRET`（强烈建议设为 Secret）、`SCRIPTFORGE_TRUSTED_PROXY=cloudflare`（启用 `CF-Connecting-IP` 登录限流）；按需配置 `SCRIPTFORGE_ALLOWED_ORIGINS`、`SCRIPTFORGE_RATE_LIMIT_MAX`、`SCRIPTFORGE_RATE_LIMIT_WINDOW_MS`、`SCRIPTFORGE_MAX_CONCURRENT_STREAMS`、`AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
+   - **Runtime variables / secrets**：`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`、`SCRIPTFORGE_AUTH_SECRET`（强烈建议设为 Secret）、`SCRIPTFORGE_TRUSTED_PROXY=cloudflare`（启用 `CF-Connecting-IP` 登录与按 IP 限流）；按需配置 `SCRIPTFORGE_ALLOWED_ORIGINS`、`SCRIPTFORGE_RATE_LIMIT_MAX`、`SCRIPTFORGE_RATE_LIMIT_WINDOW_MS`、`SCRIPTFORGE_MAX_CONCURRENT_STREAMS`、`SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX`、`SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS`、`AGENT_FUEL`、`AGENT_CONTEXT_WINDOW`。
 
 > **提示**：Workers 免费版对单个 Worker 压缩体积（3 MB）与单次请求 `fetch` 子请求数（50 次）有限制。若需要频繁执行长篇全书多轮改编，建议使用 **Workers Paid** 套餐或以 Node.js 容器/VPS 部署（前面挂载 Cloudflare 代理即可原生透传 SSE）。
 
