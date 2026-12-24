@@ -13,7 +13,7 @@ import {
 } from "react";
 import type { RefObject } from "react";
 import { Button } from "@appica/ui-react/button";
-import { Chip } from "@appica/ui-react/chip";
+import { Chip } from "./chip";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { ScrollArea } from "@appica/ui-react/scroll-area";

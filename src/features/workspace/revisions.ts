@@ -1,6 +1,5 @@
 import type { Revision, RevisionChange } from "../../types/api";
 import type { Snapshot } from "./storage";
-import { screenplayToToml } from "../../lib/formats";
 
 const labels: Record<string, string> = {
   title: "标题", author: "作者", style: "风格", audience: "受众", notesText: "补充要求", beats: "片段", content: "内容",
@@ -41,7 +40,12 @@ function textEdit(a: string, b: string, label: string, changes: RevisionChange[]
   changes.push({ path: `${label} / 字符 ${start + 1}`, before: a.slice(start, a.length - suffix), after: b.slice(start, b.length - suffix) });
 }
 
-export function recordChange(previous: Snapshot, next: Snapshot, origin: Pick<Revision, "author" | "title" | "time" | "turn">): Snapshot {
+export function recordChange(
+  previous: Snapshot,
+  next: Snapshot,
+  origin: Pick<Revision, "author" | "title" | "time" | "turn">,
+  previousText?: string,
+): Snapshot {
   const changes: RevisionChange[] = [];
   const a = previous.document;
   const b = next.document;
@@ -79,7 +83,10 @@ export function recordChange(previous: Snapshot, next: Snapshot, origin: Pick<Re
     }
   }
   if (!changes.length && a && next.rawEdit != null && previous.rawEdit !== next.rawEdit) {
-    textEdit(previous.rawEdit ?? screenplayToToml(a), next.rawEdit, "剧本文本", changes);
+    const baseline = previous.rawEdit ?? previousText;
+    if (baseline !== undefined) {
+      textEdit(baseline, next.rawEdit, "剧本文本", changes);
+    }
   }
   if (!changes.length) return next;
   const revisions = previous.revisions;

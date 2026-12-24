@@ -1,6 +1,5 @@
 import { createStore, getMany, setMany } from "idb-keyval";
 import type { Revision } from "../../types/api";
-import { tomlToScreenplay } from "../../lib/formats";
 import type { ScreenplayDocument } from "../../types/screenplay";
 import { blankWorkspaceFormValues, type WorkspaceFormValues } from "./form";
 
@@ -37,13 +36,78 @@ export interface Snapshot {
   undo: { document: ScreenplayDocument | null; original: ScreenplayDocument | null; rawEdit: string | null; draft?: WorkspaceFormValues; turn: number } | null;
 }
 
-const store = createStore("scriptforge", "workspace");
-const keys: (keyof Snapshot)[] = ["draft", "document", "original", "rawEdit", "chapter", "scene", "reading", "conversation", "undo", "revisions"];
+export type DraftMeta = Omit<WorkspaceFormValues, "rawText">;
 
-export async function readWorkspace(): Promise<Snapshot | null> {
-  const values = await getMany(keys, store);
-  if (values[0]) {
-    const saved = Object.fromEntries(keys.map((key, i) => [key, values[i]])) as unknown as Snapshot;
+export function toDraftMeta(draft: WorkspaceFormValues): DraftMeta {
+  return {
+    title: draft.title,
+    author: draft.author,
+    style: draft.style,
+    audience: draft.audience,
+    notesText: draft.notesText,
+  };
+}
+
+export function sameDraftMeta(
+  a: Pick<WorkspaceFormValues, keyof DraftMeta>,
+  b: Pick<WorkspaceFormValues, keyof DraftMeta>,
+): boolean {
+  return (
+    a.title === b.title &&
+    a.author === b.author &&
+    a.style === b.style &&
+    a.audience === b.audience &&
+    a.notesText === b.notesText
+  );
+}
+
+export interface WorkspaceStorageBackend {
+  getMany: (keys: string[]) => Promise<unknown[]>;
+  setMany: (entries: [string, unknown][]) => Promise<void>;
+  getLocalStorageItem?: (key: string) => string | null;
+}
+
+const store = createStore("scriptforge", "workspace");
+const snapshotKeys: Exclude<keyof Snapshot, "draft">[] = [
+  "document",
+  "original",
+  "rawEdit",
+  "chapter",
+  "scene",
+  "reading",
+  "conversation",
+  "undo",
+  "revisions",
+];
+const readKeys: string[] = ["draftMeta", "rawText", "draft", ...snapshotKeys];
+
+const defaultBackend: WorkspaceStorageBackend = {
+  getMany: (keys) => getMany(keys, store),
+  setMany: (entries) => setMany(entries, store),
+  getLocalStorageItem: (key) => (typeof localStorage !== "undefined" ? localStorage.getItem(key) : null),
+};
+
+export async function readWorkspace(backend: WorkspaceStorageBackend = defaultBackend): Promise<Snapshot | null> {
+  const values = await backend.getMany(readKeys);
+  const draftMeta = values[0] as Partial<DraftMeta> | undefined;
+  const rawText = values[1] as string | undefined;
+  const legacyDraft = values[2] as Partial<WorkspaceFormValues> | undefined;
+
+  if (draftMeta != null || typeof rawText === "string" || legacyDraft != null) {
+    const metaSource = draftMeta ?? legacyDraft;
+    const draft: WorkspaceFormValues = {
+      ...blankWorkspaceFormValues,
+      title: metaSource?.title ?? "",
+      author: metaSource?.author ?? "",
+      style: metaSource?.style ?? "",
+      audience: metaSource?.audience ?? "",
+      notesText: metaSource?.notesText ?? "",
+      rawText: typeof rawText === "string" ? rawText : (legacyDraft?.rawText ?? ""),
+    };
+    const saved = Object.fromEntries(
+      snapshotKeys.map((key, i) => [key, values[i + 3]]),
+    ) as unknown as Snapshot;
+    saved.draft = draft;
     saved.conversation = (saved.conversation ?? []).map(turn => ({
       ...turn,
       actions: turn.actions.map(action => typeof action === "string" ? { desc: action, ok: true } : action),
@@ -53,13 +117,17 @@ export async function readWorkspace(): Promise<Snapshot | null> {
     saved.revisions ??= [];
     return saved;
   }
-  const raw = localStorage.getItem("scriptforge:workspace:v5");
+
+  const raw = backend.getLocalStorageItem
+    ? backend.getLocalStorageItem("scriptforge:workspace:v5")
+    : (typeof localStorage !== "undefined" ? localStorage.getItem("scriptforge:workspace:v5") : null);
   if (!raw) return null;
   const { draft, tomlText, originalToml } = JSON.parse(raw);
-  const doc = tomlText ? tomlToScreenplay(tomlText) : null;
+  const formats = tomlText || originalToml ? await import("../../lib/formats") : null;
+  const doc = tomlText && formats ? formats.tomlToScreenplay(tomlText) : null;
   return {
     draft: { ...blankWorkspaceFormValues, ...draft, rawText: draft?.rawText ?? "" },
-    document: doc, original: originalToml ? tomlToScreenplay(originalToml) : doc,
+    document: doc, original: originalToml && formats ? formats.tomlToScreenplay(originalToml) : doc,
     rawEdit: tomlText || null, chapter: 1, scene: doc?.scenes[0]?.id ?? null, reading: false, conversation: [], undo: null, revisions: [],
   };
 }
@@ -80,13 +148,23 @@ export interface WorkspaceSaver {
   dispose(): void;
 }
 
-// Chapter navigation and streamed scenes never clone the entire novel again.
-export async function saveWorkspace(next: Snapshot, previous: Snapshot | null) {
+// Chapter navigation, metadata edits, and TOML edits never rewrite unchanged rawText.
+export async function saveWorkspace(
+  next: Snapshot,
+  previous: Snapshot | null,
+  backend: WorkspaceStorageBackend = defaultBackend,
+) {
   const changes: [string, unknown][] = [];
-  for (const key of keys) {
+  if (previous === null || !sameDraftMeta(next.draft, previous.draft)) {
+    changes.push(["draftMeta", toDraftMeta(next.draft)]);
+  }
+  if (previous === null || next.draft.rawText !== previous.draft.rawText) {
+    changes.push(["rawText", next.draft.rawText]);
+  }
+  for (const key of snapshotKeys) {
     if (next[key] !== previous?.[key]) changes.push([key, next[key]]);
   }
-  if (changes.length) await setMany(changes, store);
+  if (changes.length) await backend.setMany(changes);
 }
 
 export function createWorkspaceSaver(options: WorkspaceSaverOptions = {}): WorkspaceSaver {
