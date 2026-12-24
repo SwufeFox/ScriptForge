@@ -25,6 +25,9 @@ jobs:
       - name: Install dependencies from lockfile
         run: npm ci
 
+      - name: Verify Tailwind @source manifest
+        run: npm run verify:tailwind-sources
+
       - name: Typecheck
         run: npx tsc --noEmit -p tsconfig.json
 
