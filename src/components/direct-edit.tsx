@@ -1,27 +1,14 @@
 "use client";
 
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Sparkles } from "@appica/icons-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@appica/ui-react/tooltip";
 import type { AgentTarget } from "../types/api";
 import type { Manuscript } from "../lib/manuscript";
-import type { LiveOutput } from "../features/workspace/live-output";
+import { DirectionContext, useDirection } from "./direction-context";
 
-interface Direction {
-  aim: (target: AgentTarget) => void;
-  target?: AgentTarget;
-  running: boolean;
-  reading: Set<number>;
-  live: LiveOutput;
-}
-
-export const DirectionContext = createContext<Direction | null>(null);
-export function useDirection() {
-  const value = useContext(DirectionContext);
-  if (!value) throw new Error("缺少工作区上下文");
-  return value;
-}
+export { DirectionContext, useDirection };
 
 export function DirectEdit({
   target,
