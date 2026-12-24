@@ -249,7 +249,19 @@
   .book-cover { min-height: 9rem; }
   .book-cover p { font-size: 2rem; }
 }
+@layer components {
+  [data-slot="loader"] { font-size: 2.5rem; }
+}
 @media (prefers-reduced-motion: no-preference) {
+  @keyframes sf-loader-dot {
+    0%, 1% { cx: 28px; r: 0px; }
+    50% { cx: 14px; r: 6px; }
+    100% { cx: 0px; r: 0px; }
+  }
+  .sf-loader-dot { animation: sf-loader-dot 2.4s linear infinite; }
+  .sf-loader-dot:nth-child(1) { animation-delay: -1.36s; }
+  .sf-loader-dot:nth-child(2) { animation-delay: -2.96s; }
+  .sf-loader-dot:nth-child(3) { animation-delay: -4.56s; }
   @keyframes sf-node-pulse { from { transform: scale(1); opacity: .7; } to { transform: scale(1.65); opacity: 0; } }
   @keyframes follow-path { to { stroke-dashoffset: -18; } }
   @keyframes settle { from { transform: scale(1.035); } to { transform: scale(1); } }

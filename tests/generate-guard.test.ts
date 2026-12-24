@@ -68,7 +68,7 @@ function createGenerateRequest(
 }
 
 interface GlobalRateLimitState {
-  windows: Map<string, number[]>;
+  windows: Map<string, { timestamps: number[]; windowMs: number }>;
   activeStreams: Map<string, number>;
   lastPruneAt: number;
 }
@@ -1011,6 +1011,149 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     }
 
     assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+  });
+
+  it("preserves active auth lockouts when /api/generate triggers pruneWindows with SCRIPTFORGE_RATE_LIMIT_WINDOW_MS < 60_000", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+    process.env.SCRIPTFORGE_RATE_LIMIT_WINDOW_MS = "2000";
+    const token = await createSignedToken(TEST_SECRET);
+
+    const makeAuthReq = (ip: string) =>
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "CF-Connecting-IP": ip,
+        },
+        body: JSON.stringify({ token: "wrong-token" }),
+      });
+
+    // 1. Exhaust 15 auth attempts for 198.51.100.1
+    for (let i = 0; i < 15; i++) {
+      const res = await postSession(makeAuthReq("198.51.100.1"));
+      assert.equal(res.status, 401);
+    }
+
+    // Fill to MAX_TRACKED_CLIENTS - 1 (1,999) keys
+    for (let i = 0; i < MAX_TRACKED_CLIENTS - 2; i++) {
+      const res = await postSession(makeAuthReq(`198.51.200.${i}`));
+      assert.equal(res.status, 401);
+    }
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS - 1);
+
+    // Confirm 429 for 198.51.100.1 (refreshes its MRU position)
+    const lockedRes = await postSession(makeAuthReq("198.51.100.1"));
+    assert.equal(lockedRes.status, 429);
+
+    // Add 1 more key to reach MAX_TRACKED_CLIENTS (2,000) without triggering prune yet
+    const fillRes = await postSession(makeAuthReq("198.51.200.last"));
+    assert.equal(fillRes.status, 401);
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+
+    // 2. Advance past the 2,000ms generate window (still well within the 60,000ms auth window)
+    // and trigger guardGenerateRequest -> pruneWindows at capacity
+    const state = getGlobalRateLimitState();
+    const authEntryBefore = state.windows.get("auth:198.51.100.1");
+    assert.ok(authEntryBefore);
+    assert.equal(authEntryBefore.windowMs, 60_000);
+    const laterNow = (authEntryBefore.timestamps[authEntryBefore.timestamps.length - 1] ?? Date.now()) + 2_600;
+
+    const genGuard = await guardGenerateRequest(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+        },
+        body: "{}",
+      }),
+      laterNow,
+    );
+    assert.equal(genGuard.ok, true);
+    if (genGuard.ok) {
+      genGuard.release();
+    }
+
+    // 3. Retry POST /api/auth/session from 198.51.100.1: must still return 429 (not 401)
+    assert.equal(state.windows.has("auth:198.51.100.1"), true);
+    const retryRes = await postSession(makeAuthReq("198.51.100.1"));
+    assert.equal(retryRes.status, 429);
+    const retryAfter = Number(retryRes.headers.get("retry-after"));
+    assert.ok(Number.isInteger(retryAfter) && retryAfter > 0);
+    assert.equal(retryRes.headers.get("x-ratelimit-limit"), "15");
+    assert.equal(retryRes.headers.get("x-ratelimit-remaining"), "0");
+  });
+
+  it("prunes each bucket against its own window when SCRIPTFORGE_RATE_LIMIT_WINDOW_MS > 60_000 at MAX_TRACKED_CLIENTS", () => {
+    const baseNow = 1_700_000_000_000;
+    const authWindowMs = 60_000;
+    const genWindowMs = 300_000;
+
+    // Exhaust a long-window gen bucket (max=2, window=300s)
+    assert.equal(checkSlidingWindowLimit("gen:studio:session-long", 2, genWindowMs, baseNow).allowed, true);
+    assert.equal(checkSlidingWindowLimit("gen:studio:session-long", 2, genWindowMs, baseNow + 10).allowed, true);
+    assert.equal(checkSlidingWindowLimit("gen:studio:session-long", 2, genWindowMs, baseNow + 20).allowed, false);
+
+    // Fill remaining capacity with short-window auth buckets (60s)
+    for (let i = 0; i < MAX_TRACKED_CLIENTS - 2; i++) {
+      assert.equal(checkSlidingWindowLimit(`auth:filler-${i}`, 15, authWindowMs, baseNow).allowed, true);
+    }
+    // Refresh gen:studio:session-long to MRU, then add one more auth bucket to reach capacity (2,000)
+    assert.equal(checkSlidingWindowLimit("gen:studio:session-long", 2, genWindowMs, baseNow + 30).allowed, false);
+    assert.equal(checkSlidingWindowLimit("auth:filler-last", 15, authWindowMs, baseNow).allowed, true);
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+
+    // After 70s (> 60s auth window, < 300s gen window), an auth request triggers pruneWindows:
+    // expired auth:* buckets must be pruned, while the active gen:* lockout must survive.
+    const afterAuthExpiry = baseNow + 70_000;
+    assert.equal(checkSlidingWindowLimit("auth:trigger", 15, authWindowMs, afterAuthExpiry).allowed, true);
+
+    const state = getGlobalRateLimitState();
+    assert.equal(state.windows.has("gen:studio:session-long"), true);
+    assert.equal(state.windows.get("gen:studio:session-long")?.windowMs, genWindowMs);
+    assert.equal(state.windows.has("auth:filler-0"), false);
+    assert.equal(state.windows.has("auth:filler-last"), false);
+    assert.equal(state.windows.size, 2);
+    assert.equal(checkSlidingWindowLimit("gen:studio:session-long", 2, genWindowMs, afterAuthExpiry + 10).allowed, false);
+
+    // Reverse trigger: when a long-window gen request triggers pruneWindows at capacity,
+    // expired short-window auth buckets must still be pruned using their own 60s window.
+    resetRateLimitStateForTests();
+    for (let i = 0; i < MAX_TRACKED_CLIENTS - 1; i++) {
+      assert.equal(checkSlidingWindowLimit(`auth:short-${i}`, 15, authWindowMs, baseNow).allowed, true);
+    }
+    assert.equal(checkSlidingWindowLimit("gen:studio:active", 2, genWindowMs, baseNow).allowed, true);
+    assert.equal(getTrackedWindowCountForTests(), MAX_TRACKED_CLIENTS);
+
+    assert.equal(checkSlidingWindowLimit("gen:studio:trigger", 2, genWindowMs, afterAuthExpiry).allowed, true);
+    assert.equal(state.windows.has("gen:studio:active"), true);
+    assert.equal(state.windows.has("gen:studio:trigger"), true);
+    assert.equal(state.windows.has("auth:short-0"), false);
+    assert.equal(state.windows.size, 2);
+  });
+
+  it("updates stored windowMs and filters existing timestamps against caller windowMs when window changes at runtime", () => {
+    const baseNow = 1_700_000_000_000;
+    const state = getGlobalRateLimitState();
+
+    // Seed bucket with 60s window
+    assert.equal(checkSlidingWindowLimit("gen:studio:dynamic", 2, 60_000, baseNow).allowed, true);
+    assert.equal(checkSlidingWindowLimit("gen:studio:dynamic", 2, 60_000, baseNow + 1_000).allowed, true);
+    assert.equal(state.windows.get("gen:studio:dynamic")?.windowMs, 60_000);
+
+    // At baseNow + 5_000, caller switches to a 2_000ms window: older timestamps are filtered out and stored windowMs updates
+    const res = checkSlidingWindowLimit("gen:studio:dynamic", 2, 2_000, baseNow + 5_000);
+    assert.equal(res.allowed, true);
+    if (res.allowed) {
+      assert.equal(res.remaining, 1);
+    }
+    const updatedEntry = state.windows.get("gen:studio:dynamic");
+    assert.ok(updatedEntry);
+    assert.equal(updatedEntry.windowMs, 2_000);
+    assert.deepEqual(updatedEntry.timestamps, [baseNow + 5_000]);
   });
 
   it("rejects oversized POST /api/auth/session bodies via Content-Length and streamed chunks with HTTP 413", async () => {

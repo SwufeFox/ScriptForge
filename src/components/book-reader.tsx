@@ -5,19 +5,20 @@ import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "re
 import { Button } from "@appica/ui-react/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@appica/ui-react/drawer";
 import { Input } from "@appica/ui-react/input";
-import { Loader } from "@appica/ui-react/loader";
+import { Loader } from "./dots-loader";
 import { DirectEdit, useDirection } from "./direct-edit";
 import { ScrollRegion, StatusIcon, StatusRegion } from "./a11y-primitives";
 import { Popover, PopoverContent, PopoverTrigger } from "@appica/ui-react/popover";
 import { ArrowRight, Check, ChevronLeft, ChevronRight, List, Search, TextSize, X } from "@appica/icons-react";
 import {
+  createBookSearchClient,
   filterChapters,
   findHighlightRange,
-  getCachedSimplifier,
   getSearchCorpus,
-  loadSimplifier,
   searchable,
-  type Simplifier,
+  sharedSimplifiedChapterLinesCache,
+  sharedSimplifiedCorpusCache,
+  type BookSearchClient,
 } from "../lib/book-search";
 import { chapterHeading, paragraphs, type Manuscript } from "../lib/manuscript";
 import type { SourceChapterInput } from "../types/api";
@@ -76,10 +77,9 @@ function Directory({ visible, searching, totalCount, index, onPick, covered, rev
   </nav>;
 }
 
-function chapterText(line: string, term: string, simplify: Simplifier | null) {
-  if (!term) return line;
-  const text = searchable(line, simplify);
-  const start = text.indexOf(term);
+function chapterText(line: string, normalizedLine: string | undefined, term: string) {
+  if (!term || !normalizedLine) return line;
+  const start = normalizedLine.indexOf(term);
   if (start < 0) return line;
   const range = findHighlightRange(line, start, term.length);
   if (!range) return line;
@@ -91,33 +91,111 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   const [drawer, setDrawer] = useState(false);
   const [query, setQuery] = useState(quote);
   const [font, setFont] = useState(18);
-  const [simplify, setSimplify] = useState<Simplifier | null>(() => getCachedSimplifier());
+  const [indexedCorpus, setIndexedCorpus] = useState<{ chapters: SourceChapterInput[]; corpus: string[] } | null>(null);
+  const [normalizedQueryState, setNormalizedQueryState] = useState<{ query: string; term: string } | null>(null);
+  const [normalizedLinesState, setNormalizedLinesState] = useState<{ chapter: SourceChapterInput; lines: string[] } | null>(null);
+  const searchClientRef = useRef<BookSearchClient | null>(null);
   const article = useRef<HTMLDivElement>(null);
   const current = book.chapters[index - 1] ?? book.chapters[0];
   const heading = chapterHeading(current.title);
   const deferredQuery = useDeferredValue(query);
+  const rawTerm = useMemo(() => searchable(deferredQuery, null), [deferredQuery]);
   const hasQuery = Boolean(query.replace(/\s/g, ""));
-  useEffect(() => {
-    if (!hasQuery || simplify) return;
-    let cancelled = false;
-    void loadSimplifier().then(
-      converter => { if (!cancelled) setSimplify(() => converter); },
-      () => {},
-    );
-    return () => { cancelled = true; };
-  }, [hasQuery, simplify]);
-  const term = useMemo(() => searchable(deferredQuery, simplify), [deferredQuery, simplify]);
-  const searching = Boolean(term);
-  const corpus = useMemo(
-    () => (searching ? getSearchCorpus(book.chapters, simplify) : null),
-    [book.chapters, searching, simplify],
-  );
-  const visible = useMemo(
-    () => (searching && corpus ? filterChapters(book.chapters, corpus, term) : book.chapters),
-    [book.chapters, corpus, searching, term],
-  );
+  const searching = Boolean(rawTerm);
   const lines = useMemo(() => paragraphs(current.content), [current]);
-  const content = useMemo(() => lines.map((line, i) => <p key={i}>{chapterText(line, term, simplify)}</p>), [lines, term, simplify]);
+
+  function getSearchClient(): BookSearchClient {
+    if (!searchClientRef.current) {
+      searchClientRef.current = createBookSearchClient({
+        corpusCache: sharedSimplifiedCorpusCache,
+        chapterLinesCache: sharedSimplifiedChapterLinesCache,
+      });
+    }
+    return searchClientRef.current;
+  }
+
+  useEffect(() => () => {
+    searchClientRef.current?.dispose();
+    searchClientRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!hasQuery) return;
+    const cached = sharedSimplifiedCorpusCache.get(book.chapters);
+    if (cached) {
+      setIndexedCorpus({ chapters: book.chapters, corpus: cached });
+      return;
+    }
+    let cancelled = false;
+    void getSearchClient().indexCorpus(book.chapters).then((corpus) => {
+      if (!cancelled && corpus) {
+        setIndexedCorpus({ chapters: book.chapters, corpus });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [book.chapters, hasQuery]);
+
+  useEffect(() => {
+    if (!searching) return;
+    let cancelled = false;
+    void getSearchClient().normalizeQuery(deferredQuery).then((term) => {
+      if (!cancelled && term !== null) {
+        setNormalizedQueryState({ query: deferredQuery, term });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [deferredQuery, searching]);
+
+  useEffect(() => {
+    if (!hasQuery) return;
+    const cached = sharedSimplifiedChapterLinesCache.get(current);
+    if (cached) {
+      setNormalizedLinesState({ chapter: current, lines: cached });
+      return;
+    }
+    let cancelled = false;
+    void getSearchClient().normalizeChapterLines(current, lines).then((normalized) => {
+      if (!cancelled && normalized) {
+        setNormalizedLinesState({ chapter: current, lines: normalized });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [current, lines, hasQuery]);
+
+  const simplifiedCorpus =
+    indexedCorpus?.chapters === book.chapters
+      ? indexedCorpus.corpus
+      : sharedSimplifiedCorpusCache.get(book.chapters) ?? null;
+  const simplifiedTerm =
+    normalizedQueryState?.query === deferredQuery ? normalizedQueryState.term : null;
+  const simplifiedLines =
+    normalizedLinesState?.chapter === current
+      ? normalizedLinesState.lines
+      : sharedSimplifiedChapterLinesCache.get(current) ?? null;
+
+  const rawCorpus = useMemo(
+    () => (searching && !(simplifiedCorpus && simplifiedTerm) ? getSearchCorpus(book.chapters, null) : null),
+    [book.chapters, searching, simplifiedCorpus, simplifiedTerm],
+  );
+  const corpus = simplifiedCorpus && simplifiedTerm ? simplifiedCorpus : rawCorpus;
+  const corpusTerm = simplifiedCorpus && simplifiedTerm ? simplifiedTerm : rawTerm;
+  const visible = useMemo(
+    () => (searching && corpus ? filterChapters(book.chapters, corpus, corpusTerm) : book.chapters),
+    [book.chapters, corpus, corpusTerm, searching],
+  );
+
+  const rawNormalizedLines = useMemo(
+    () => (searching && !(simplifiedLines && simplifiedTerm) ? lines.map((line) => searchable(line, null)) : null),
+    [lines, searching, simplifiedLines, simplifiedTerm],
+  );
+  const activeNormalizedLines = simplifiedLines && simplifiedTerm ? simplifiedLines : rawNormalizedLines;
+  const highlightTerm = simplifiedLines && simplifiedTerm ? simplifiedTerm : rawTerm;
+  const hasSimplifiedHighlights = Boolean(simplifiedLines && simplifiedTerm);
+
+  const content = useMemo(
+    () => lines.map((line, i) => <p key={i}>{chapterText(line, activeNormalizedLines?.[i], highlightTerm)}</p>),
+    [activeNormalizedLines, highlightTerm, lines],
+  );
   const multiple = book.chapters.length > 1;
   useEffect(() => {
     const el = article.current;
@@ -125,7 +203,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     const match = el.querySelector("mark");
     if (match) match.scrollIntoView({ block: "center" });
     else el.scrollTop = 0;
-  }, [index, term, simplify]);
+  }, [index, highlightTerm, hasSimplifiedHighlights]);
   function pick(next: number) {
     onIndex(next);
     setDrawer(false);

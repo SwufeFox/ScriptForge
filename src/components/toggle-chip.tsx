@@ -1,6 +1,6 @@
 "use client";
 
-import { Chip, type ChipProps } from "@appica/ui-react/chip";
+import { Chip, type ChipProps } from "./chip";
 
 export interface ToggleChipProps extends Omit<ChipProps, "aria-pressed"> {
   pressed: boolean;
