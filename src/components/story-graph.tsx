@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
 } from "@appica/ui-react/alert-dialog";
 import { Button } from "@appica/ui-react/button";
-import { Chip } from "@appica/ui-react/chip";
+import { Chip } from "./chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { ScrollArea } from "@appica/ui-react/scroll-area";
