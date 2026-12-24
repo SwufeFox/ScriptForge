@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @import "@appica/ui-react/styles.css";
-@source "../node_modules/@appica/ui-react/dist";
+@import "./appica-sources.css";
 
 :root {
   --font-sans: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
