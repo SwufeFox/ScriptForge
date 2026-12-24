@@ -6,7 +6,7 @@ import { Button } from "@appica/ui-react/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
 import { GradientGlow } from "@appica/ui-react/gradient-glow";
 import { Input } from "@appica/ui-react/input";
-import { Loader } from "@appica/ui-react/loader";
+import { Loader } from "./dots-loader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
 import { Textarea } from "@appica/ui-react/textarea";
 import { ArrowBackUp, ArrowRight, ArrowUp, ChevronRight, FileDiff, PlayerStopFilled, Quote, X } from "@appica/icons-react";
