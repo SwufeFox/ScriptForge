@@ -163,6 +163,7 @@ describe("Scoped Tailwind @source manifest for @appica/ui-react", () => {
     assert.equal(scopedCss.includes('data-slot="progress-label"'), false, "progress utilities should be excluded");
     assert.equal(scopedCss.includes('data-slot="combobox-chip"'), false, "combobox utilities should be excluded");
     assert.equal(scopedCss.includes("compare-slider"), false, "slider utilities should be excluded");
+    assert.equal(scopedCss.includes("--toast-index"), false, "unused toast utilities should be excluded");
 
     // Used component selectors (including transitive navigation) must remain present
     assert.ok(
@@ -180,10 +181,6 @@ describe("Scoped Tailwind @source manifest for @appica/ui-react", () => {
     assert.ok(
       scopedCss.includes('data-slot="navigation-link-indicator"'),
       "transitive navigation utilities must remain present",
-    );
-    assert.ok(
-      scopedCss.includes("--toast-index"),
-      "toast utilities must remain present",
     );
 
     // Compare against unscoped compilation to ensure significant CSS savings

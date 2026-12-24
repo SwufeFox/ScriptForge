@@ -5,7 +5,6 @@
 @source "../node_modules/@appica/ui-react/dist/components/border-beam";
 @source "../node_modules/@appica/ui-react/dist/components/button";
 @source "../node_modules/@appica/ui-react/dist/components/button-group";
-@source "../node_modules/@appica/ui-react/dist/components/chip";
 @source "../node_modules/@appica/ui-react/dist/components/collapsible";
 @source "../node_modules/@appica/ui-react/dist/components/copy-button";
 @source "../node_modules/@appica/ui-react/dist/components/dialog";
@@ -14,7 +13,6 @@
 @source "../node_modules/@appica/ui-react/dist/components/field";
 @source "../node_modules/@appica/ui-react/dist/components/gradient-glow";
 @source "../node_modules/@appica/ui-react/dist/components/input";
-@source "../node_modules/@appica/ui-react/dist/components/loader";
 @source "../node_modules/@appica/ui-react/dist/components/navigation";
 @source "../node_modules/@appica/ui-react/dist/components/popover";
 @source "../node_modules/@appica/ui-react/dist/components/preview-card";
@@ -23,7 +21,6 @@
 @source "../node_modules/@appica/ui-react/dist/components/separator";
 @source "../node_modules/@appica/ui-react/dist/components/tabs";
 @source "../node_modules/@appica/ui-react/dist/components/textarea";
-@source "../node_modules/@appica/ui-react/dist/components/toast";
 @source "../node_modules/@appica/ui-react/dist/components/toggle";
 @source "../node_modules/@appica/ui-react/dist/components/toggle-group";
 @source "../node_modules/@appica/ui-react/dist/components/toolbar";
