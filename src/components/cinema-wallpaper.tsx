@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 interface CinemaWallpaperProps {
   paused?: boolean;
@@ -34,7 +34,7 @@ interface MistMote {
   phase: number;
 }
 
-export function CinemaWallpaper({ paused = false }: CinemaWallpaperProps) {
+export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }: CinemaWallpaperProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -251,4 +251,4 @@ export function CinemaWallpaper({ paused = false }: CinemaWallpaperProps) {
       <canvas ref={canvasRef} className="cinema-spray" />
     </div>
   );
-}
+});

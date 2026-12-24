@@ -12,7 +12,7 @@ import { createWorkspaceSaver, readWorkspace, sameDraftMeta, type Snapshot } fro
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
-import { parseManuscript } from "../lib/manuscript";
+import { parseManuscript, resolveWorkspaceManuscript, type Manuscript } from "../lib/manuscript";
 import { createDraftController } from "../lib/use-debounced-draft";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
@@ -90,9 +90,12 @@ export function Workspace() {
       if (mountedRef.current) setSaved(status);
     },
   }));
+  const [intakeDrafts] = useState(() => createDraftController());
   const [scriptDrafts] = useState(() => createDraftController());
   const dataRef = useRef<Snapshot>(data);
+  const errorRef = useRef(error);
   const textErrorRef = useRef(textError);
+  const parsedManuscriptRef = useRef<{ rawText: string; manuscript: Manuscript } | null>(null);
   const files = useRef<HTMLInputElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -105,8 +108,18 @@ export function Workspace() {
   }, [data]);
 
   useLayoutEffect(() => {
+    errorRef.current = error;
+  }, [error]);
+
+  useLayoutEffect(() => {
     textErrorRef.current = textError;
   }, [textError]);
+
+  const clearError = useCallback(() => {
+    if (!errorRef.current) return;
+    errorRef.current = "";
+    setError("");
+  }, []);
 
   const commitText = useCallback((value: string) => {
     setPin(undefined);
@@ -157,9 +170,10 @@ export function Workspace() {
   }, []);
 
   const flushPendingText = useCallback(() => {
+    intakeDrafts.flushAll();
     scriptDrafts.flushAll();
     return { snapshot: dataRef.current, textError: textErrorRef.current };
-  }, [scriptDrafts]);
+  }, [intakeDrafts, scriptDrafts]);
 
   const handleAgentError = useCallback((err: unknown) => {
     if (!isHttpError(err)) return;
@@ -181,7 +195,16 @@ export function Workspace() {
   const { run, status, touched, reading, stream, live, stop } = useAgent(setData, showScene, handleAgentError);
   const running = Boolean(status);
   const writing = running && conversation.at(-1)?.mode !== "ask";
-  const manuscript = useMemo(() => parseManuscript(draft.rawText), [draft.rawText]);
+  const shouldParseManuscript = data.reading || Boolean(script);
+  const manuscript = useMemo(() => {
+    if (!shouldParseManuscript) return resolveWorkspaceManuscript(draft.rawText, false);
+    if (parsedManuscriptRef.current?.rawText === draft.rawText) {
+      return parsedManuscriptRef.current.manuscript;
+    }
+    const parsed = resolveWorkspaceManuscript(draft.rawText, true);
+    parsedManuscriptRef.current = { rawText: draft.rawText, manuscript: parsed };
+    return parsed;
+  }, [shouldParseManuscript, draft.rawText]);
   const chapters = script?.source.chapters;
   const book = useMemo(() => {
     const raw = manuscript.chapters[0]?.content;
@@ -309,7 +332,11 @@ export function Workspace() {
   }, [live, flushPendingText]);
 
   const replace = useCallback((next: Snapshot) => {
+    intakeDrafts.cancelAll();
     scriptDrafts.cancelAll();
+    if (parsedManuscriptRef.current?.rawText !== next.draft.rawText) {
+      parsedManuscriptRef.current = null;
+    }
     textErrorRef.current = "";
     dataRef.current = next;
     setData(next);
@@ -324,7 +351,7 @@ export function Workspace() {
     live.follow(false);
     setDialog(null);
     setConfirm(null);
-  }, [live, scriptDrafts]);
+  }, [live, intakeDrafts, scriptDrafts]);
 
   const loadFile = useCallback(async (file: File) => {
     try {
@@ -340,6 +367,7 @@ export function Workspace() {
       } else {
         const source = parseManuscript(text);
         if (!source.words) throw new Error("没有找到小说正文。");
+        parsedManuscriptRef.current = { rawText: text, manuscript: source };
         const draft = { ...blankWorkspaceFormValues, rawText: text, title: source.title || file.name.replace(/\.[^.]+$/, ""), author: source.author };
         replace({ ...initial, draft, reading: true });
       }
@@ -352,9 +380,10 @@ export function Workspace() {
     if (!ready || running) { setError("请等待当前操作结束，或先停止任务。"); return; }
     if (list.length !== 1) { setError("请拖入一份小说原文或剧本文件。"); return; }
     const file = list[0];
-    if (script || draft.rawText.trim()) setConfirm({ label: `打开「${file.name}」并替换当前作品`, run: () => void loadFile(file) });
+    intakeDrafts.flushAll();
+    if (script || dataRef.current.draft.rawText.trim()) setConfirm({ label: `打开「${file.name}」并替换当前作品`, run: () => void loadFile(file) });
     else void loadFile(file);
-  }, [ready, running, draft.rawText, script, loadFile]);
+  }, [ready, running, script, intakeDrafts, loadFile]);
 
   useEffect(() => {
     let depth = 0;
@@ -567,6 +596,38 @@ export function Workspace() {
     setPin(undefined);
     setData(prev => ({ ...prev, scene: nextScene }));
   }, [live, scriptDrafts]);
+  const handleIntakeText = useCallback((rawText: string) => {
+    clearError();
+    const current = dataRef.current;
+    if (current.draft.rawText === rawText) return;
+    const next: Snapshot = { ...current, draft: { ...current.draft, rawText } };
+    dataRef.current = next;
+    setData(next);
+  }, [clearError]);
+  const handleIntakeRead = useCallback((rawText: string) => {
+    intakeDrafts.flushAll();
+    clearError();
+    const source = parseManuscript(rawText);
+    if (!source.words) {
+      errorRef.current = "请先粘贴原文或打开小说文件。";
+      setError("请先粘贴原文或打开小说文件。");
+      return;
+    }
+    parsedManuscriptRef.current = { rawText, manuscript: source };
+    const current = dataRef.current;
+    const next: Snapshot = {
+      ...current,
+      draft: {
+        ...current.draft,
+        rawText,
+        title: current.draft.title || source.title,
+        author: current.draft.author || source.author,
+      },
+    };
+    dataRef.current = next;
+    setData(next);
+    navigate("source");
+  }, [intakeDrafts, clearError, navigate]);
   const handleAuth = useCallback(() => {
     setAuthReason("");
     setAuthOpen(true);
@@ -595,13 +656,10 @@ export function Workspace() {
     <div className="workbench">
       <LiveStage live={live} chapters={book.chapters}>
         {!active ? <IntakeStage ready={ready} text={draft.rawText}
-          onText={rawText => { setError(""); setData(prev => ({ ...prev, draft: { ...prev.draft, rawText } })); }}
-          onRead={rawText => {
-            const source = rawText === draft.rawText ? book : parseManuscript(rawText);
-            if (!source.words) { setError("请先粘贴原文或打开小说文件。"); return; }
-            setData(prev => ({ ...prev, draft: { ...prev.draft, rawText, title: draft.title || source.title, author: draft.author || source.author } }));
-            navigate("source");
-          }} />
+          draftController={intakeDrafts}
+          onEdit={clearError}
+          onText={handleIntakeText}
+          onRead={handleIntakeRead} />
         : view === "source" && hasSource ? <BookReader book={book} title={title} author={draft.author || book.author} index={chapter} quote={quote}
           reviews={reviews} covered={covered} onIndex={handleChapterIndex} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
