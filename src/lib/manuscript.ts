@@ -17,6 +17,22 @@ export interface Manuscript {
   words: number;
 }
 
+export const EMPTY_MANUSCRIPT: Manuscript = {
+  title: "",
+  author: "",
+  chapters: [],
+  indexed: false,
+  words: 0,
+};
+
+export function resolveWorkspaceManuscript(
+  rawText: string,
+  shouldParse: boolean,
+  parse: (text: string) => Manuscript = parseManuscript,
+): Manuscript {
+  return shouldParse ? parse(rawText) : EMPTY_MANUSCRIPT;
+}
+
 function extractMarkdownTitle(source: string): { title: string; offset: number } | null {
   if (!source.startsWith("#")) return null;
   const firstNewline = source.indexOf("\n");
