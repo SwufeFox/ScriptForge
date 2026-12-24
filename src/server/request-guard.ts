@@ -11,6 +11,8 @@ import {
 const DEFAULT_RATE_LIMIT_MAX = 20;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_CONCURRENT_STREAMS = 2;
+const DEFAULT_GLOBAL_LIMIT_MULTIPLIER = 2;
+const GLOBAL_GENERATE_BUCKET_KEY = "gen-global";
 const DEFAULT_AUTH_RATE_LIMIT_MAX = 15;
 const DEFAULT_AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_TRUSTED_PROXY_HOPS = 1;
@@ -273,6 +275,48 @@ export function checkSlidingWindowLimit(
   return { allowed: true, remaining, resetAtSec };
 }
 
+function checkSlidingWindowLimits(
+  buckets: ReadonlyArray<{ key: string; maxRequests: number }>,
+  windowMs: number,
+  now = Date.now(),
+):
+  | { allowed: true }
+  | { allowed: false; limit: number; retryAfterSec: number; resetAtSec: number } {
+  const state = getRateLimitState();
+  pruneWindows(state, now, windowMs);
+
+  const cutoff = now - windowMs;
+  const evaluated = buckets.map((bucket) => {
+    const existing = state.windows.get(bucket.key) ?? [];
+    const active = existing.filter((ts) => ts > cutoff);
+    return { ...bucket, active };
+  });
+
+  let blocking: { limit: number; retryAfterSec: number; resetAtSec: number } | null = null;
+  for (const item of evaluated) {
+    if (item.active.length >= item.maxRequests) {
+      const oldest = item.active[0] ?? now;
+      const retryAfterMs = Math.max(1_000, oldest + windowMs - now);
+      const retryAfterSec = Math.ceil(retryAfterMs / 1_000);
+      const resetAtSec = Math.ceil((oldest + windowMs) / 1_000);
+      setWindowEntry(state.windows, item.key, item.active);
+      if (!blocking || retryAfterSec > blocking.retryAfterSec) {
+        blocking = { limit: item.maxRequests, retryAfterSec, resetAtSec };
+      }
+    }
+  }
+
+  if (blocking) {
+    return { allowed: false, ...blocking };
+  }
+
+  for (const item of evaluated) {
+    item.active.push(now);
+    setWindowEntry(state.windows, item.key, item.active);
+  }
+  return { allowed: true };
+}
+
 export function checkAuthRateLimit(request: Request, now = Date.now()): NextResponse | null {
   const clientKey = `auth:${getClientIdentifier(request)}`;
   const result = checkSlidingWindowLimit(
@@ -354,28 +398,53 @@ export async function guardGenerateRequest(
     process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS,
     DEFAULT_MAX_CONCURRENT_STREAMS,
   );
+  const globalMaxRequests = readPositiveInt(
+    process.env.SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX,
+    maxRequests * DEFAULT_GLOBAL_LIMIT_MULTIPLIER,
+  );
+  const globalMaxConcurrent = readPositiveInt(
+    process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS,
+    maxConcurrent * DEFAULT_GLOBAL_LIMIT_MULTIPLIER,
+  );
 
   const subject = normalizeIdentifierPart(auth.payload.sub) ?? "studio";
   const clientKey = `gen:${subject}:${auth.sessionId}`;
+  const ipKey =
+    getTrustedProxyMode() !== "none" ? `gen-ip:${getClientIdentifier(request)}` : null;
   const state = getRateLimitState();
 
-  const currentConcurrent = state.activeStreams.get(clientKey) ?? 0;
-  if (currentConcurrent >= maxConcurrent) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "当前同时进行的生成任务过多，请等待现有任务完成后再试。" },
-        {
-          status: 429,
-          headers: {
-            "Retry-After": "5",
-          },
-        },
-      ),
-    };
+  const concurrencyBuckets: Array<{ key: string; max: number }> = [
+    { key: clientKey, max: maxConcurrent },
+    { key: GLOBAL_GENERATE_BUCKET_KEY, max: globalMaxConcurrent },
+  ];
+  const rateLimitBuckets: Array<{ key: string; maxRequests: number }> = [
+    { key: clientKey, maxRequests },
+    { key: GLOBAL_GENERATE_BUCKET_KEY, maxRequests: globalMaxRequests },
+  ];
+  if (ipKey) {
+    concurrencyBuckets.push({ key: ipKey, max: maxConcurrent });
+    rateLimitBuckets.push({ key: ipKey, maxRequests });
   }
 
-  const rateResult = checkSlidingWindowLimit(clientKey, maxRequests, windowMs, now);
+  for (const bucket of concurrencyBuckets) {
+    const currentConcurrent = state.activeStreams.get(bucket.key) ?? 0;
+    if (currentConcurrent >= bucket.max) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: "当前同时进行的生成任务过多，请等待现有任务完成后再试。" },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": "5",
+            },
+          },
+        ),
+      };
+    }
+  }
+
+  const rateResult = checkSlidingWindowLimits(rateLimitBuckets, windowMs, now);
   if (!rateResult.allowed) {
     return {
       ok: false,
@@ -385,7 +454,7 @@ export async function guardGenerateRequest(
           status: 429,
           headers: {
             "Retry-After": String(rateResult.retryAfterSec),
-            "X-RateLimit-Limit": String(maxRequests),
+            "X-RateLimit-Limit": String(rateResult.limit),
             "X-RateLimit-Remaining": "0",
             "X-RateLimit-Reset": String(rateResult.resetAtSec),
           },
@@ -394,16 +463,21 @@ export async function guardGenerateRequest(
     };
   }
 
-  state.activeStreams.set(clientKey, currentConcurrent + 1);
+  for (const bucket of concurrencyBuckets) {
+    const currentConcurrent = state.activeStreams.get(bucket.key) ?? 0;
+    state.activeStreams.set(bucket.key, currentConcurrent + 1);
+  }
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
-    const count = state.activeStreams.get(clientKey) ?? 0;
-    if (count <= 1) {
-      state.activeStreams.delete(clientKey);
-    } else {
-      state.activeStreams.set(clientKey, count - 1);
+    for (const bucket of concurrencyBuckets) {
+      const count = state.activeStreams.get(bucket.key) ?? 0;
+      if (count <= 1) {
+        state.activeStreams.delete(bucket.key);
+      } else {
+        state.activeStreams.set(bucket.key, count - 1);
+      }
     }
   };
 

@@ -93,6 +93,8 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
       "SCRIPTFORGE_RATE_LIMIT_MAX",
       "SCRIPTFORGE_RATE_LIMIT_WINDOW_MS",
       "SCRIPTFORGE_MAX_CONCURRENT_STREAMS",
+      "SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX",
+      "SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS",
       "SCRIPTFORGE_TRUSTED_PROXY",
       "SCRIPTFORGE_TRUSTED_PROXY_HOPS",
       "OPENAI_BASE_URL",
@@ -108,6 +110,8 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "20";
     process.env.SCRIPTFORGE_RATE_LIMIT_WINDOW_MS = "60000";
     process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "2";
+    delete process.env.SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX;
+    delete process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS;
     delete process.env.SCRIPTFORGE_TRUSTED_PROXY;
     delete process.env.SCRIPTFORGE_TRUSTED_PROXY_HOPS;
     process.env.OPENAI_BASE_URL = TEST_BASE_URL;
@@ -1096,5 +1100,254 @@ describe("POST /api/generate security guard & /api/auth/session", () => {
     );
     assert.equal(validRes.status, 200);
     assert.ok((validRes.headers.get("set-cookie") ?? "").includes("sf_session="));
+  });
+
+  it("enforces aggregate concurrency limit across minted sessions and releases all counters atomically", async () => {
+    process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "1";
+    process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS = "2";
+    process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "10";
+    process.env.SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX = "20";
+
+    const mintCookie = async () => {
+      const res = await postSession(
+        new Request("https://studio.example.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://studio.example.com",
+            "Sec-Fetch-Site": "same-origin",
+          },
+          body: JSON.stringify({ token: TEST_SECRET }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      const cookiePair = setCookie.split(";")[0];
+      assert.ok(cookiePair.startsWith("sf_session="));
+      return cookiePair;
+    };
+
+    const cookie1 = await mintCookie();
+    const cookie2 = await mintCookie();
+    const cookie3 = await mintCookie();
+
+    const makeAuthedReq = (cookie: string) =>
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Cookie: cookie,
+        },
+      });
+
+    // Two distinct sessions can run concurrently up to the aggregate ceiling (2)
+    const g1 = await guardGenerateRequest(makeAuthedReq(cookie1));
+    const g2 = await guardGenerateRequest(makeAuthedReq(cookie2));
+    assert.equal(g1.ok, true);
+    assert.equal(g2.ok, true);
+
+    // Third newly minted session is blocked by the global concurrency ceiling
+    const g3 = await guardGenerateRequest(makeAuthedReq(cookie3));
+    assert.equal(g3.ok, false);
+    if (!g3.ok) {
+      assert.equal(g3.response.status, 429);
+      assert.equal(g3.response.headers.get("retry-after"), "5");
+    }
+
+    // Releasing g1 twice must decrement aggregate count only once (still 1 active)
+    if (g1.ok) {
+      g1.release();
+      g1.release();
+    }
+    const state = getGlobalRateLimitState();
+    assert.equal(state.activeStreams.get("gen-global"), 1);
+
+    // Now session 3 can acquire the freed aggregate slot
+    const g3Retry = await guardGenerateRequest(makeAuthedReq(cookie3));
+    assert.equal(g3Retry.ok, true);
+
+    if (g2.ok) g2.release();
+    if (g3Retry.ok) g3Retry.release();
+    assert.equal(state.activeStreams.size, 0);
+
+    // Validation failure in POST /api/generate also releases both per-session and global counters
+    process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS = "1";
+    const badRes = await postGenerate(
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Cookie: cookie1,
+        },
+        body: JSON.stringify({ mode: "invalid-mode" }),
+      }),
+    );
+    assert.equal(badRes.status, 400);
+    assert.equal(state.activeStreams.size, 0);
+
+    // Subsequent request on another session succeeds because the slot was released
+    const okAfterValidationErr = await postGenerate(makeAuthedReq(cookie2));
+    assert.equal(okAfterValidationErr.status, 200);
+    assert.equal(state.activeStreams.size, 0);
+  });
+
+  it("enforces aggregate sliding-window rate limit across minted sessions without consuming per-session slots on 429", async () => {
+    process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "2";
+    process.env.SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX = "2";
+    process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "2";
+    process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS = "4";
+
+    const baseNow = 1_700_000_000_000;
+    const token1 = await createSignedToken(TEST_SECRET, { nowMs: baseNow });
+    const token2 = await createSignedToken(TEST_SECRET, { nowMs: baseNow });
+    const token3 = await createSignedToken(TEST_SECRET, { nowMs: baseNow });
+
+    const makeReq = (token: string) =>
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+    // Session 1 uses 1 slot, Session 2 uses 1 slot -> global ceiling (2) reached
+    const g1 = await guardGenerateRequest(makeReq(token1), baseNow);
+    assert.equal(g1.ok, true);
+    if (g1.ok) g1.release();
+
+    const g2 = await guardGenerateRequest(makeReq(token2), baseNow + 100);
+    assert.equal(g2.ok, true);
+    if (g2.ok) g2.release();
+
+    // Session 3 is rejected by the aggregate ceiling with HTTP 429
+    const g3 = await guardGenerateRequest(makeReq(token3), baseNow + 200);
+    assert.equal(g3.ok, false);
+    if (!g3.ok) {
+      assert.equal(g3.response.status, 429);
+      assert.equal(g3.response.headers.get("x-ratelimit-limit"), "2");
+      assert.equal(g3.response.headers.get("x-ratelimit-remaining"), "0");
+      assert.ok(Number(g3.response.headers.get("retry-after")) > 0);
+    }
+
+    // Rejected request must NOT have recorded a timestamp in session 3's per-session bucket
+    const state = getGlobalRateLimitState();
+    const session3BucketKeys = Array.from(state.windows.keys()).filter(
+      (k) => k.startsWith("gen:") && k !== (g1.ok ? g1.clientKey : "") && k !== (g2.ok ? g2.clientKey : ""),
+    );
+    assert.equal(session3BucketKeys.length, 0);
+  });
+
+  it("enforces per-IP ceiling under trusted proxy mode so one client cannot exhaust another user's aggregate budget", async () => {
+    process.env.SCRIPTFORGE_TRUSTED_PROXY = "cloudflare";
+    process.env.SCRIPTFORGE_RATE_LIMIT_MAX = "1";
+    process.env.SCRIPTFORGE_GLOBAL_RATE_LIMIT_MAX = "3";
+    process.env.SCRIPTFORGE_MAX_CONCURRENT_STREAMS = "1";
+    process.env.SCRIPTFORGE_GLOBAL_MAX_CONCURRENT_STREAMS = "2";
+
+    const clientASession1 = await createSignedToken(TEST_SECRET);
+    const clientASession2 = await createSignedToken(TEST_SECRET);
+    const clientBSession1 = await createSignedToken(TEST_SECRET);
+
+    const makeProxyReq = (token: string, ip: string) =>
+      createGenerateRequest({
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://studio.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+          "CF-Connecting-IP": ip,
+        },
+      });
+
+    // Client A's first session acquires concurrency & rate slot
+    const a1 = await guardGenerateRequest(makeProxyReq(clientASession1, "198.51.100.10"));
+    assert.equal(a1.ok, true);
+
+    // Client A's second minted session from the same IP is blocked by per-IP concurrency limit (1)
+    const a2Concurrent = await guardGenerateRequest(makeProxyReq(clientASession2, "198.51.100.10"));
+    assert.equal(a2Concurrent.ok, false);
+    if (!a2Concurrent.ok) {
+      assert.equal(a2Concurrent.response.status, 429);
+    }
+
+    // Client B from a different IP can still run concurrently within the global ceiling (2)
+    const b1 = await guardGenerateRequest(makeProxyReq(clientBSession1, "198.51.100.20"));
+    assert.equal(b1.ok, true);
+
+    if (a1.ok) a1.release();
+    if (b1.ok) b1.release();
+
+    // Even after releasing concurrency, Client A's second session is blocked by per-IP rate limit (1)
+    const a2Rate = await guardGenerateRequest(makeProxyReq(clientASession2, "198.51.100.10"));
+    assert.equal(a2Rate.ok, false);
+    if (!a2Rate.ok) {
+      assert.equal(a2Rate.response.status, 429);
+    }
+  });
+
+  it("reuses existing valid non-expiring sf_session cookie on POST /api/auth/session instead of minting a fresh jti", async () => {
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Origin: "https://studio.example.com",
+      "Sec-Fetch-Site": "same-origin",
+    };
+
+    const firstLogin = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(firstLogin.status, 200);
+    const firstCookiePair = (firstLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const firstToken = decodeURIComponent(firstCookiePair.slice("sf_session=".length));
+    const firstPayload = await verifySignedToken(firstToken, TEST_SECRET);
+    assert.ok(firstPayload?.jti);
+
+    // Repeated login carrying the valid cookie reuses the exact same token/jti
+    const secondLogin = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          Cookie: firstCookiePair,
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(secondLogin.status, 200);
+    const secondCookiePair = (secondLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const secondToken = decodeURIComponent(secondCookiePair.slice("sf_session=".length));
+    assert.equal(secondToken, firstToken);
+
+    // Near-expiry cookie (<= 60s left) is rotated to a fresh jti
+    const nearExpiryToken = await createSignedToken(TEST_SECRET, {
+      ttlSeconds: 30,
+      nowMs: Date.now(),
+    });
+    const nearExpiryPayload = await verifySignedToken(nearExpiryToken, TEST_SECRET);
+    assert.ok(nearExpiryPayload?.jti);
+
+    const renewedLogin = await postSession(
+      new Request("https://studio.example.com/api/auth/session", {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          Cookie: `sf_session=${encodeURIComponent(nearExpiryToken)}`,
+        },
+        body: JSON.stringify({ token: TEST_SECRET }),
+      }),
+    );
+    assert.equal(renewedLogin.status, 200);
+    const renewedCookiePair = (renewedLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const renewedToken = decodeURIComponent(renewedCookiePair.slice("sf_session=".length));
+    assert.notEqual(renewedToken, nearExpiryToken);
+    const renewedPayload = await verifySignedToken(renewedToken, TEST_SECRET);
+    assert.ok(renewedPayload?.jti && renewedPayload.jti !== nearExpiryPayload.jti);
   });
 });
