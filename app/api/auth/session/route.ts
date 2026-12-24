@@ -4,7 +4,9 @@ import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
   createSignedToken,
+  extractSessionCookie,
   getAuthSecret,
+  getSessionTtlSeconds,
   verifyRawSecret,
 } from "@/server/auth";
 import { GenerationError, RequestValidationError } from "@/server/errors";
@@ -20,6 +22,7 @@ export const runtime = "nodejs";
 
 const MAX_AUTH_BODY_BYTES = 4096;
 const MAX_AUTH_TOKEN_CHARS = 1024;
+const SESSION_RENEW_THRESHOLD_SEC = 60;
 
 export async function GET(request: Request) {
   const secret = getAuthSecret();
@@ -85,12 +88,25 @@ export async function POST(request: Request) {
     );
   }
 
-  const signedToken = await createSignedToken(secret);
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const sessionTtlSec = getSessionTtlSeconds();
+  const renewThresholdSec = Math.min(SESSION_RENEW_THRESHOLD_SEC, Math.floor(sessionTtlSec / 2));
+  const existingCookie = extractSessionCookie(request);
+  const existingAuth = existingCookie ? await authenticateRequest(request, secret, nowMs) : null;
+  const remainingSec =
+    existingAuth && existingAuth.method === "cookie" ? existingAuth.payload.exp - nowSec : 0;
+  const shouldReuseSession = Boolean(existingCookie && remainingSec > renewThresholdSec);
+
+  const signedToken = shouldReuseSession
+    ? (existingCookie as string)
+    : await createSignedToken(secret, { nowMs });
+  const cookieTtlSec = shouldReuseSession ? remainingSec : sessionTtlSec;
   const response = NextResponse.json(
     { authenticated: true },
     { headers: { "Cache-Control": "no-store" } },
   );
-  response.headers.set("Set-Cookie", buildSessionCookieHeader(signedToken, request));
+  response.headers.set("Set-Cookie", buildSessionCookieHeader(signedToken, request, cookieTtlSec));
   return response;
 }
 
