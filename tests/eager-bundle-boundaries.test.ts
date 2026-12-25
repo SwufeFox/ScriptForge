@@ -79,8 +79,9 @@ function makeSnapshot(doc: ScreenplayDocument, rawEdit: string | null = null): S
 }
 
 describe("Eager bundle boundaries", () => {
-  it("keeps toast, tooltip, dialog, dropdown-menu, direct-edit, and formats.ts out of eager module static imports", () => {
+  it("keeps toast, tooltip, dialog, dropdown-menu, direct-edit, formats.ts, and Noto Serif SC out of eager module static imports", () => {
     const eagerFiles = [
+      "app/layout.tsx",
       "src/components/providers.tsx",
       "src/components/studio-header.tsx",
       "src/components/workspace.tsx",
@@ -94,6 +95,7 @@ describe("Eager bundle boundaries", () => {
       "@appica/ui-react/tooltip",
       "@appica/ui-react/dialog",
       "@appica/ui-react/dropdown-menu",
+      "@fontsource-variable/noto-serif-sc",
       "./direct-edit",
       "../lib/formats",
       "../../lib/formats",
@@ -108,6 +110,25 @@ describe("Eager bundle boundaries", () => {
           `${file} must not statically import ${spec} (found: ${imports.join(", ")})`,
         );
       }
+    }
+  });
+
+  it("defers Noto Serif SC to lazy studio views and keeps book-type off IntakeStage", () => {
+    const intakeStage = readSource("src/components/intake-stage.tsx");
+    assert.doesNotMatch(intakeStage, /\bbook-type\b/);
+
+    const lazyFontEntries = [
+      "src/components/book-reader.tsx",
+      "src/components/result-panel.tsx",
+      "src/components/agent-panel.tsx",
+    ];
+    for (const file of lazyFontEntries) {
+      const imports = getStaticImportSpecifiers(readSource(file));
+      assert.equal(
+        imports.includes("@fontsource-variable/noto-serif-sc"),
+        true,
+        `${file} must import @fontsource-variable/noto-serif-sc (found: ${imports.join(", ")})`,
+      );
     }
   });
 

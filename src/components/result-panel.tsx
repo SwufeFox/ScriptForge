@@ -1,5 +1,6 @@
 "use client";
 
+import "@fontsource-variable/noto-serif-sc";
 import dynamic from "next/dynamic";
 import { memo, useCallback, useEffect, useState } from "react";
 import { CopyButton } from "@appica/ui-react/copy-button";

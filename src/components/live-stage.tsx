@@ -4,6 +4,7 @@ import { memo, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } f
 import { Button } from "@appica/ui-react/button";
 import { ArrowBackUp } from "@appica/icons-react";
 import { ScrollRegion } from "./a11y-primitives";
+import { useFocusRestoration } from "../lib/use-focus-restoration";
 import type { LiveOutput } from "../features/workspace/live-output";
 import type { SourceChapter } from "../types/screenplay";
 import type { BeatPreview } from "../types/api";
@@ -17,7 +18,9 @@ const LiveBeat = memo(function LiveBeat({ beat }: { beat: BeatPreview }) {
 
 export function LiveStage({ live, chapters, children }: { live: LiveOutput; chapters: SourceChapter[]; children: ReactNode }) {
   const { scenes, following } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  const mainRef = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const { queueRestore } = useFocusRestoration();
   const tail = useRef(true);
   const lastTop = useRef(0);
   const destination = useRef(0);
@@ -39,7 +42,7 @@ export function LiveStage({ live, chapters, children }: { live: LiveOutput; chap
   }, [writing, scenes]);
 
   return (
-    <main id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none">
+    <main ref={mainRef} id="main-content" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none">
       <div className={writing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"} hidden={writing}>
         {children}
       </div>
@@ -47,7 +50,7 @@ export function LiveStage({ live, chapters, children }: { live: LiveOutput; chap
         <header>
           <span className="live-indicator" aria-hidden="true" />
           <h1>正在起草</h1>
-          <Button variant="ghost" size="sm" className="ms-auto" onClick={() => live.follow(false)}><ArrowBackUp />返回工作区</Button>
+          <Button variant="ghost" size="sm" className="ms-auto" onClick={() => { queueRestore([mainRef]); live.follow(false); }}><ArrowBackUp />返回工作区</Button>
         </header>
         <ScrollRegion className="live-scroll" label="正在起草的剧本内容" ref={viewport} onScroll={event => {
           const el = event.currentTarget;

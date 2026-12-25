@@ -8,6 +8,8 @@ export interface UseRovingFocusOptions {
   preferredId?: string | null;
   orientation?: RovingOrientation;
   loop?: boolean;
+  disabledIds?: readonly string[] | ReadonlySet<string>;
+  isDisabled?: (id: string) => boolean;
 }
 
 function isElementDisabled(element: Element | null | undefined): boolean {
@@ -64,6 +66,8 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
   preferredId = null,
   orientation = "both",
   loop = true,
+  disabledIds,
+  isDisabled,
 }: UseRovingFocusOptions) {
   const [activeId, setActiveId] = useState<string | null>(preferredId ?? items[0] ?? null);
   const registryRef = useRef<ElementRefRegistry<T> | null>(null);
@@ -72,11 +76,28 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
   }
   const elementsRef = registryRef.current.elements;
 
+  const disabledSet = useMemo<ReadonlySet<string> | null>(() => {
+    if (!disabledIds) return null;
+    return Array.isArray(disabledIds) ? new Set(disabledIds) : (disabledIds as ReadonlySet<string>);
+  }, [disabledIds]);
+
+  const isItemDisabled = useCallback(
+    (id: string): boolean => {
+      if (disabledSet?.has(id)) return true;
+      if (isDisabled?.(id)) return true;
+      return false;
+    },
+    [disabledSet, isDisabled],
+  );
+
   const resolvedActiveId = useMemo(() => {
-    if (activeId && items.includes(activeId)) return activeId;
-    if (preferredId && items.includes(preferredId)) return preferredId;
-    return items[0] ?? null;
-  }, [activeId, items, preferredId]);
+    if (activeId && items.includes(activeId) && !isItemDisabled(activeId)) return activeId;
+    if (preferredId && items.includes(preferredId) && !isItemDisabled(preferredId)) return preferredId;
+    for (const id of items) {
+      if (!isItemDisabled(id)) return id;
+    }
+    return null;
+  }, [activeId, items, preferredId, isItemDisabled]);
 
   useEffect(() => {
     registryRef.current?.prune(items);
@@ -85,6 +106,7 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
   const registerItem = useCallback((id: string) => registryRef.current!.registerItem(id), []);
 
   const focusItem = useCallback((id: string) => {
+    if (isItemDisabled(id)) return false;
     setActiveId(id);
     const el = elementsRef.get(id);
     if (el && !isElementDisabled(el)) {
@@ -92,7 +114,7 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
       return true;
     }
     return false;
-  }, [elementsRef]);
+  }, [elementsRef, isItemDisabled]);
 
   const getTabIndex = useCallback(
     (id: string): 0 | -1 => (id === resolvedActiveId ? 0 : -1),
@@ -108,24 +130,26 @@ export function useRovingFocus<T extends HTMLElement | SVGElement = HTMLElement 
         if (!loop && (rawIndex < 0 || rawIndex >= count)) return null;
         const candidateIndex = ((rawIndex % count) + count) % count;
         const candidateId = items[candidateIndex];
+        if (isItemDisabled(candidateId)) continue;
         const candidateEl = elementsRef.get(candidateId);
         if (!isElementDisabled(candidateEl)) return candidateId;
       }
       return null;
     },
-    [items, loop, elementsRef],
+    [items, loop, elementsRef, isItemDisabled],
   );
 
   const findBoundaryEnabled = useCallback(
     (fromEnd: boolean): string | null => {
       const ordered = fromEnd ? [...items].reverse() : items;
       for (const candidateId of ordered) {
+        if (isItemDisabled(candidateId)) continue;
         const candidateEl = elementsRef.get(candidateId);
         if (!isElementDisabled(candidateEl)) return candidateId;
       }
       return null;
     },
-    [items, elementsRef],
+    [items, elementsRef, isItemDisabled],
   );
 
   const handleKeyDown = useCallback(

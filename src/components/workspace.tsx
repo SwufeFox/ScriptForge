@@ -14,6 +14,7 @@ import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
 import { parseManuscript, resolveWorkspaceManuscript, type Manuscript } from "../lib/manuscript";
 import { createDraftController } from "../lib/use-debounced-draft";
+import { useFocusRestoration } from "../lib/use-focus-restoration";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { StatusRegion } from "./a11y-primitives";
@@ -72,6 +73,48 @@ export function Workspace() {
   const [view, setView] = useState<StudioTab>("source");
   const [dialog, setDialog] = useState<"source" | "settings" | null>(null);
   const [confirm, setConfirm] = useState<{ label: string; run: () => void } | null>(null);
+  const [confirmMounted, setConfirmMounted] = useState(false);
+  const [lastConfirmLabel, setLastConfirmLabel] = useState("");
+  const { queueRestore } = useFocusRestoration();
+  const focusMainContent = useCallback(
+    () => document.getElementById("main-content") as HTMLElement | null,
+    [],
+  );
+  const openConfirm = useCallback((next: { label: string; run: () => void }) => {
+    setConfirmMounted(true);
+    setLastConfirmLabel(next.label);
+    setConfirm(next);
+  }, []);
+  const queueConfirmCloseRestore = useCallback(() => {
+    queueRestore(
+      [
+        () => {
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLElement &&
+            activeEl !== document.body &&
+            activeEl.isConnected &&
+            !activeEl.closest('[role="dialog"]')
+          ) {
+            return activeEl;
+          }
+          return null;
+        },
+        focusMainContent,
+      ],
+      { deferFrames: 2 },
+    );
+  }, [queueRestore, focusMainContent]);
+  const handleCancelConfirm = useCallback(() => {
+    queueConfirmCloseRestore();
+    setConfirm(null);
+  }, [queueConfirmCloseRestore]);
+  const handleConfirmAction = useCallback(() => {
+    const action = confirm?.run;
+    queueConfirmCloseRestore();
+    setConfirm(null);
+    action?.();
+  }, [confirm, queueConfirmCloseRestore]);
   const [ready, setReady] = useState(false);
   const [bookReaderLoading, setBookReaderLoading] = useState(false);
   const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
@@ -597,8 +640,8 @@ export function Workspace() {
   const unpin = useCallback(() => setPin(undefined), []);
   const open = useCallback(() => files.current?.click(), []);
   const handleNew = useCallback(() => {
-    setConfirm({ label: "清空当前作品并新建", run: () => replace({ ...initial }) });
-  }, [replace]);
+    openConfirm({ label: "清空当前作品并新建", run: () => replace({ ...initial }) });
+  }, [openConfirm, replace]);
   const handleHistory = useCallback(() => setHistoryOpen(value => !value), []);
   const canAdaptChapter = hasSource && book.indexed && view === "source" && !linked && (book.chapters.length > 1 || reviews.has(chapter));
   const handleAdaptChapter = useMemo(
@@ -616,7 +659,7 @@ export function Workspace() {
     [linkedId, inspect],
   );
   const handleReset = useCallback(() => {
-    if (original) setConfirm({ label: "恢复初稿", run: () => {
+    if (original) openConfirm({ label: "恢复初稿", run: () => {
       scriptDrafts.cancelAll();
       textErrorRef.current = "";
       const nextMetaDraft = draftFromScript(original, draft.rawText);
@@ -624,7 +667,7 @@ export function Workspace() {
       edit("恢复初稿", { draft: nextDraft, document: original, rawEdit: null, reading: false, scene: original.scenes[0]?.id ?? null });
       setTextError(""); setError(""); setPin(undefined); setGraph(undefined); setView("script");
     } });
-  }, [original, scriptDrafts, edit, draft]);
+  }, [original, openConfirm, scriptDrafts, edit, draft]);
   const handleSettings = useCallback(() => setDialog("settings"), []);
   const handleSource = useCallback(() => setDialog("source"), []);
   const handleChapterIndex = useCallback((nextChapter: number) => {
@@ -683,7 +726,7 @@ export function Workspace() {
 
   return <DirectionContext.Provider value={direction}>
     <BookReaderLoadingContext.Provider value={setBookReaderLoading}>
-    <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
+    <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"} data-surface={!active ? "dark" : undefined}>
     <StatusRegion className="sr-only">{workspaceStatus}</StatusRegion>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
@@ -701,7 +744,7 @@ export function Workspace() {
     {error && <div className="flex items-center justify-center gap-3 bg-error-subtle px-4 py-2 text-sm text-error-emphasis" role="alert">
       <span>{error}</span>
       {authStatus.authenticated === false && <Button size="sm" variant="outline" onClick={() => setAuthOpen(true)}>立即验证</Button>}
-      <Button aria-label="关闭提示" size="icon-sm" onClick={() => setError("")} variant="ghost"><X /></Button>
+      <Button aria-label="关闭提示" size="icon-sm" onClick={() => { queueRestore([focusMainContent]); setError(""); }} variant="ghost"><X /></Button>
     </div>}
     <div className="workbench">
       <LiveStage live={live} chapters={book.chapters}>
@@ -741,7 +784,14 @@ export function Workspace() {
         setAuthReason("");
       }}
     />}
-    {confirm && <ConfirmDialog label={confirm.label} onCancel={() => setConfirm(null)} onConfirm={() => { confirm.run(); setConfirm(null); }} />}
+    {confirmMounted && (
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        label={confirm?.label ?? lastConfirmLabel}
+        onCancel={handleCancelConfirm}
+        onConfirm={handleConfirmAction}
+      />
+    )}
     {dragging && <div className="drop-cover"><BookUpload className="size-10" aria-hidden="true" />松开以打开文件</div>}
     </div>
     </BookReaderLoadingContext.Provider>

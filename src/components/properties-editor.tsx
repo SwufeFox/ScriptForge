@@ -1,11 +1,15 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { CircleDashed, Plus, Trash } from "@appica/icons-react";
 import { nextPropertyKey, parsePropertyInput, propertyText } from "../lib/screenplay-helpers";
+import {
+  getSurvivingFocusCandidates,
+  useFocusRestoration,
+} from "../lib/use-focus-restoration";
 import type { JsonValue, Properties } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
 import { ToggleButton } from "./a11y-primitives";
@@ -32,6 +36,9 @@ export function PropertiesEditor({
   const edit = useSyncExternalStore(live.subscribe, live.getEdit, live.getEdit);
   const preview = edit?.field === "property" && edit.id === owner.id ? edit : undefined;
   const entries = Object.entries(properties);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyAddButtonRef = useRef<HTMLButtonElement>(null);
+  const { registerTarget, queueRestore } = useFocusRestoration();
 
   const [prevOwnerId, setPrevOwnerId] = useState(owner.id);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -119,6 +126,13 @@ export function PropertiesEditor({
 
   function removeKey(key: string) {
     if (running) return;
+    const keys = entries.map(([entryKey]) => entryKey);
+    const survivingCandidates = getSurvivingFocusCandidates(keys, [key]);
+    queueRestore([
+      ...survivingCandidates,
+      emptyAddButtonRef,
+      addButtonRef,
+    ]);
     clearRowState(key);
     setRowKeys((prev) => {
       if (!hasOwn(prev, key)) return prev;
@@ -151,7 +165,7 @@ export function PropertiesEditor({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium text-foreground-muted">{title}</h3>
-        <Button disabled={running} onClick={addProperty} size="sm" type="button" variant="ghost">
+        <Button disabled={running} onClick={addProperty} ref={addButtonRef} size="sm" type="button" variant="ghost">
           <Plus data-icon="start" />
           添加
         </Button>
@@ -162,6 +176,7 @@ export function PropertiesEditor({
           className="flex w-full items-center justify-center rounded-lg border border-dashed border-border py-3 text-xs text-foreground-muted transition-colors hover:border-border-strong hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
           disabled={running}
           onClick={addProperty}
+          ref={emptyAddButtonRef}
           type="button"
         >
           + 添加自定义属性
@@ -243,6 +258,7 @@ export function PropertiesEditor({
                     className="sf-target-min text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
                     disabled={running}
                     onClick={() => removeKey(key)}
+                    ref={registerTarget(key)}
                     size="icon-sm"
                     type="button"
                     variant="ghost"
