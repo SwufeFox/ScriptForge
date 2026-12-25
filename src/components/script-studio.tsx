@@ -103,10 +103,21 @@ const BeatActionsToolbar = memo(function BeatActionsToolbar({
   onMoveBeat,
   onRemoveBeat,
 }: BeatActionsToolbarProps) {
+  const moveUpDisabled = index === 0 || running;
+  const moveDownDisabled = index === totalBeats - 1 || running;
+  const disabledIds = useMemo<readonly string[]>(() => {
+    if (running) return BEAT_ACTION_IDS;
+    const ids: string[] = [];
+    if (moveUpDisabled) ids.push("move-up");
+    if (moveDownDisabled) ids.push("move-down");
+    return ids;
+  }, [running, moveUpDisabled, moveDownDisabled]);
+
   const roving = useRovingFocus<HTMLButtonElement>({
     items: BEAT_ACTION_IDS,
     preferredId: "edit",
     orientation: "horizontal",
+    disabledIds,
   });
 
   const rovingEditRef = roving.registerItem("edit");

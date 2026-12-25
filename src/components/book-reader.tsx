@@ -25,6 +25,7 @@ import {
   type BookSearchClient,
 } from "../lib/book-search";
 import { chapterHeading, paragraphs, type Manuscript } from "../lib/manuscript";
+import { useFocusRestoration } from "../lib/use-focus-restoration";
 import type { SourceChapterInput } from "../types/api";
 
 interface BookReaderProps {
@@ -53,15 +54,17 @@ function Directory({ visible, searching, searchPending, totalCount, index, onPic
 }) {
   const { reading } = useDirection();
   const active = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const { queueRestore } = useFocusRestoration();
   useEffect(() => { active.current?.scrollIntoView({ block: "nearest" }); }, [index, visible]);
   return <nav className="directory" aria-label="章节目录">
     <div className="flex items-baseline justify-between px-2">
       <h2 className="font-semibold text-foreground-intense">目录</h2>
       <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searchPending ? "正在索引…" : searching ? `找到 ${visible.length} 篇` : `共 ${totalCount} 篇`}</StatusRegion>
     </div>
-    <Input aria-label="搜索回目或正文" className="book-search" inputSize="sm" value={query} onChange={event => onQuery(event.target.value)}
+    <Input ref={searchInputRef} aria-label="搜索回目或正文" className="book-search" inputSize="sm" value={query} onChange={event => onQuery(event.target.value)}
       onFocus={onSearchFocus}
-      startSlot={<Search />} endSlot={query ? <Button size="icon-sm" variant="ghost" aria-label="清除搜索" onClick={() => onQuery("")}><X /></Button> : undefined}
+      startSlot={<Search />} endSlot={query ? <Button size="icon-sm" variant="ghost" aria-label="清除搜索" onClick={() => { queueRestore([searchInputRef]); onQuery(""); }}><X /></Button> : undefined}
       onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Enter" && !searchPending && visible.length) onPick(visible[0].index); }}
       placeholder="搜索回目或正文…" />
     <div className="chapter-list">
