@@ -236,7 +236,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     </Drawer>
     <div className="reader">
       <ScrollRegion className="reader-scroll" ref={article} label="本章原文">
-        <div className="book-cover">
+        <div className="book-cover" data-surface="dark">
           <Image src="/coast.webp" fill alt="" unoptimized loading="eager" className="object-cover" />
           <div className="relative">
             <div className="flex items-center gap-2">
