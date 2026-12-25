@@ -16,7 +16,6 @@ import { Button } from "@appica/ui-react/button";
 import { Chip } from "./chip";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
-import { ScrollArea } from "@appica/ui-react/scroll-area";
 import {
   Select,
   SelectContent,
@@ -57,7 +56,7 @@ import type {
 } from "../types/screenplay";
 import { EntityPreview } from "./entity-preview";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { StatusBadge } from "./a11y-primitives";
+import { AccessibleScrollArea, StatusBadge } from "./a11y-primitives";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
 import { Toggle } from "@appica/ui-react/toggle";
 import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
@@ -258,7 +257,7 @@ const SceneRail = memo(function SceneRail({
         </Button>
       </div>
 
-      <ScrollArea className="min-h-0 max-lg:h-19 lg:flex-1" scrollShadow scrollbarVisibility="auto" viewportProps={{ "aria-label": "场次列表" }}>
+      <AccessibleScrollArea className="min-h-0 max-lg:h-19 lg:flex-1" label="场次列表" scrollShadow scrollbarVisibility="auto">
         <div className="flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:pb-5">
           {scenes.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-foreground-muted">
@@ -331,7 +330,7 @@ const SceneRail = memo(function SceneRail({
             })
           )}
         </div>
-      </ScrollArea>
+      </AccessibleScrollArea>
     </aside>
   );
 });
@@ -794,7 +793,7 @@ const SceneFormView = memo(function SceneFormView({
   });
 
   return (
-    <ScrollArea className="min-h-0 flex-1" scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
+    <AccessibleScrollArea className="min-h-0 flex-1" label="场景结构" scrollShadow>
       <div className="space-y-5 p-6 pb-10">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
           <Field>
@@ -995,7 +994,7 @@ const SceneFormView = memo(function SceneFormView({
           </Field>
         </div>
       </div>
-    </ScrollArea>
+    </AccessibleScrollArea>
   );
 });
 
@@ -1397,7 +1396,7 @@ export function ScriptStudio({
           </div>
 
           {mode === "sheet" ? (
-            <ScrollArea className="min-h-0 flex-1" key={currentScene.id} scrollShadow viewportProps={{ "aria-label": "剧本成稿" }}>
+            <AccessibleScrollArea className="min-h-0 flex-1" key={currentScene.id} label="剧本成稿" scrollShadow>
               <div className="sf-animate-in mx-auto max-w-3xl space-y-7 px-5 py-8 sm:px-12 lg:py-12">
                 {/* Slugline */}
                 <div className="space-y-3">
@@ -1526,7 +1525,7 @@ export function ScriptStudio({
                   </>
                 ) : null}
               </div>
-            </ScrollArea>
+            </AccessibleScrollArea>
           ) : (
             <SceneFormView
               draftController={activeDraftController}

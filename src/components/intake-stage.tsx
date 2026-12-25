@@ -3,7 +3,8 @@
 import { memo, useEffect, useId, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Textarea } from "@appica/ui-react/textarea";
-import { PlayerPause, PlayerPlay } from "@appica/icons-react";
+import { PlayerPause } from "@appica/icons-react";
+import { ToggleButton } from "@/components/a11y-primitives";
 import { CinemaWallpaper } from "@/components/cinema-wallpaper";
 import { useDebouncedDraft, type DraftController } from "../lib/use-debounced-draft";
 
@@ -93,14 +94,17 @@ export const IntakeStage = memo(function IntakeStage({
           </div>
           <div className="intake-meta">
             <p id={hintId} className="intake-hint">点击“开始阅读”或按 Enter 提交，Shift + Enter 换行</p>
-            <Button type="button" size="sm" variant="ghost" className="intake-motion-toggle shrink-0"
-              aria-pressed={effectivePaused}
+            <ToggleButton
+              pressed={effectivePaused}
+              size="sm"
+              variant="ghost"
+              className="intake-motion-toggle shrink-0"
               disabled={prefersReducedMotion}
-              title={prefersReducedMotion ? "系统已开启减弱动态效果，背景动画已暂停" : effectivePaused ? "恢复背景动画" : "暂停背景动画"}
+              title={prefersReducedMotion ? "系统已开启减弱动态效果，背景动画已暂停" : effectivePaused ? "背景动画已暂停，再次点击恢复" : "暂停背景动画"}
               onClick={toggleMotion}>
-              {effectivePaused ? <PlayerPlay data-icon="start" /> : <PlayerPause data-icon="start" />}
-              <span>{prefersReducedMotion ? "已随系统暂停动画" : effectivePaused ? "恢复背景动画" : "暂停背景动画"}</span>
-            </Button>
+              <PlayerPause data-icon="start" />
+              <span>{prefersReducedMotion ? "已随系统暂停动画" : "暂停背景动画"}</span>
+            </ToggleButton>
           </div>
         </form>
       </div>

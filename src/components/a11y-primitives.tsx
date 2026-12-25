@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Button, type ButtonProps } from "@appica/ui-react/button";
 import { DialogBody } from "@appica/ui-react/dialog";
+import { ScrollArea, type ScrollAreaProps } from "@appica/ui-react/scroll-area";
 
 export type VisibleLabelInput = string | ReadonlyArray<string | null | undefined>;
 
@@ -345,9 +346,41 @@ type TrimSpaces<T extends string> = T extends ` ${infer Rest}`
     ? TrimSpaces<Rest>
     : T;
 
-type NonEmptyLabel<T extends string> = TrimSpaces<T> extends "" ? never : T;
+export type NonEmptyLabel<T extends string> = TrimSpaces<T> extends "" ? never : T;
 
 export type ScrollRegionRole = "region" | "log";
+
+export type AccessibleScrollAreaProps<TLabel extends string = string> = Omit<
+  ScrollAreaProps,
+  "viewportProps"
+> & {
+  label: NonEmptyLabel<TLabel>;
+  role?: ScrollRegionRole;
+  viewportProps?: Omit<NonNullable<ScrollAreaProps["viewportProps"]>, "aria-label" | "role">;
+};
+
+/**
+ * Accessible wrapper around Appica UI `ScrollArea` that requires a non-empty
+ * `label` and forwards `role` (defaulting to `"region"`) and `aria-label` to
+ * the focusable scroll viewport (WCAG 2.2 SC 4.1.2).
+ */
+export function AccessibleScrollArea<TLabel extends string = string>({
+  label,
+  role = "region",
+  viewportProps,
+  ...props
+}: AccessibleScrollAreaProps<TLabel>) {
+  return (
+    <ScrollArea
+      {...props}
+      viewportProps={{
+        ...viewportProps,
+        role,
+        "aria-label": label,
+      }}
+    />
+  );
+}
 
 interface ScrollRegionBaseProps<TLabel extends string = string> {
   label: NonEmptyLabel<TLabel>;

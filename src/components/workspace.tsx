@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { BookUpload, X } from "@appica/icons-react";
 import { useAgent, type AgentRequest } from "../features/workspace/agent";
@@ -17,15 +17,27 @@ import { createDraftController } from "../lib/use-debounced-draft";
 import { useFocusRestoration } from "../lib/use-focus-restoration";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentTarget } from "../types/api";
+import { StatusRegion } from "./a11y-primitives";
 import { DirectionContext } from "./direction-context";
 import { IntakeStage } from "./intake-stage";
 import { LiveStage } from "./live-stage";
 import { StudioHeader } from "./studio-header";
 import type { StudioTab } from "./result-panel";
 
+const BookReaderLoadingContext = createContext<((loading: boolean) => void) | null>(null);
+
+function BookReaderLoadingFallback() {
+  const setLoading = useContext(BookReaderLoadingContext);
+  useEffect(() => {
+    setLoading?.(true);
+    return () => setLoading?.(false);
+  }, [setLoading]);
+  return <p className="m-auto">正在排版…</p>;
+}
+
 const AgentPanel = dynamic(() => import("./agent-panel").then(m => m.AgentPanel));
 const AuthDialog = dynamic(() => import("./auth-dialog").then(m => m.AuthDialog));
-const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <p className="m-auto" role="status">正在排版…</p> });
+const BookReader = dynamic(() => import("./book-reader").then(m => m.BookReader), { loading: () => <BookReaderLoadingFallback /> });
 const ConfirmDialog = dynamic(() => import("./confirm-dialog").then(m => m.ConfirmDialog));
 const ResultPanel = dynamic(() => import("./result-panel").then(m => m.ResultPanel));
 const SelectionAction = dynamic(() => import("./direct-edit").then(m => m.SelectionAction));
@@ -104,6 +116,7 @@ export function Workspace() {
     action?.();
   }, [confirm, queueConfirmCloseRestore]);
   const [ready, setReady] = useState(false);
+  const [bookReaderLoading, setBookReaderLoading] = useState(false);
   const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
   const [error, setError] = useState("");
   const [textError, setTextError] = useState("");
@@ -709,8 +722,12 @@ export function Workspace() {
     setAuthOpen(true);
   }, []);
 
+  const workspaceStatus = dragging ? "松开以打开文件" : bookReaderLoading ? "正在排版…" : null;
+
   return <DirectionContext.Provider value={direction}>
+    <BookReaderLoadingContext.Provider value={setBookReaderLoading}>
     <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"} data-surface={!active ? "dark" : undefined}>
+    <StatusRegion className="sr-only">{workspaceStatus}</StatusRegion>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
       saved={saved} running={running} onTab={navigate} onExport={exportScript} onOpen={open}
@@ -775,7 +792,8 @@ export function Workspace() {
         onConfirm={handleConfirmAction}
       />
     )}
-    {dragging && <div className="drop-cover" role="status"><BookUpload className="size-10" />松开以打开文件</div>}
+    {dragging && <div className="drop-cover"><BookUpload className="size-10" aria-hidden="true" />松开以打开文件</div>}
     </div>
+    </BookReaderLoadingContext.Provider>
   </DirectionContext.Provider>;
 }
