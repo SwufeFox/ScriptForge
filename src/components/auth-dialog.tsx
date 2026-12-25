@@ -4,7 +4,6 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@appica/ui-react/button";
 import {
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -15,6 +14,7 @@ import { Field, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { getErrorMessage } from "../lib/format";
 import { signInWithToken, signOutSession } from "../lib/http";
+import { ScrollableDialogBody } from "./a11y-primitives";
 
 interface AuthDialogProps {
   authenticated: boolean;
@@ -81,8 +81,8 @@ export function AuthDialog({
                 : "请输入服务端配置的访问口令，验证通过后将自动建立仅限服务端读取的安全会话。"}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={event => { void handleSubmit(event); }}>
-          <DialogBody className="space-y-4">
+        <form className="flex min-h-0 flex-1 flex-col" onSubmit={event => { void handleSubmit(event); }}>
+          <ScrollableDialogBody className="space-y-4" label="访问口令表单">
             {reason && !authenticated && (
               <p className="rounded-md bg-background-subtle px-3 py-2 text-sm text-foreground-muted" role="status">
                 {reason}
@@ -112,8 +112,8 @@ export function AuthDialog({
                 {error}
               </p>
             )}
-          </DialogBody>
-          <DialogFooter>
+          </ScrollableDialogBody>
+          <DialogFooter className="shrink-0">
             <Button disabled={submitting} onClick={onClose} type="button" variant="ghost">
               {authenticated ? "关闭" : "取消"}
             </Button>
