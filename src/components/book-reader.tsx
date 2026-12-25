@@ -16,6 +16,7 @@ import {
   filterChapters,
   findHighlightRange,
   getSearchCorpus,
+  resolveBookSearchState,
   searchable,
   sharedSimplifiedChapterLinesCache,
   sharedSimplifiedCorpusCache,
@@ -36,16 +37,18 @@ interface BookReaderProps {
   quote: string;
 }
 
-function Directory({ visible, searching, totalCount, index, onPick, covered, reviews, query, onQuery }: {
+function Directory({ visible, searching, searchPending, totalCount, index, onPick, covered, reviews, query, onQuery, onSearchFocus }: {
   reviews: BookReaderProps["reviews"];
   visible: SourceChapterInput[];
   searching: boolean;
+  searchPending: boolean;
   totalCount: number;
   index: number;
   onPick: (index: number) => void;
   covered: Set<number>;
   query: string;
   onQuery: (text: string) => void;
+  onSearchFocus: () => void;
 }) {
   const { reading } = useDirection();
   const active = useRef<HTMLButtonElement>(null);
@@ -53,11 +56,12 @@ function Directory({ visible, searching, totalCount, index, onPick, covered, rev
   return <nav className="directory" aria-label="章节目录">
     <div className="flex items-baseline justify-between px-2">
       <h2 className="font-semibold text-foreground-intense">目录</h2>
-      <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searching ? `找到 ${visible.length} 篇` : `共 ${totalCount} 篇`}</StatusRegion>
+      <StatusRegion as="span" className="text-xs tabular-nums text-foreground-muted">{searchPending ? "正在索引…" : searching ? `找到 ${visible.length} 篇` : `共 ${totalCount} 篇`}</StatusRegion>
     </div>
     <Input aria-label="搜索回目或正文" className="book-search" inputSize="sm" value={query} onChange={event => onQuery(event.target.value)}
+      onFocus={onSearchFocus}
       startSlot={<Search />} endSlot={query ? <Button size="icon-sm" variant="ghost" aria-label="清除搜索" onClick={() => onQuery("")}><X /></Button> : undefined}
-      onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Enter" && visible.length) onPick(visible[0].index); }}
+      onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Enter" && !searchPending && visible.length) onPick(visible[0].index); }}
       placeholder="搜索回目或正文…" />
     <div className="chapter-list">
       {visible.map(chapter => {
@@ -79,7 +83,7 @@ function Directory({ visible, searching, totalCount, index, onPick, covered, rev
           <span className="line-clamp-2">{name}</span>
         </button>;
       })}
-      <StatusRegion as="p" className="p-4 text-sm text-foreground-muted">{!visible.length ? "未找到相符的文字" : null}</StatusRegion>
+      <StatusRegion as="p" className="p-4 text-sm text-foreground-muted">{!searchPending && !visible.length ? "未找到相符的文字" : null}</StatusRegion>
     </div>
   </nav>;
 }
@@ -101,6 +105,10 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   const [indexedCorpus, setIndexedCorpus] = useState<{ chapters: SourceChapterInput[]; corpus: string[] } | null>(null);
   const [normalizedQueryState, setNormalizedQueryState] = useState<{ query: string; term: string } | null>(null);
   const [normalizedLinesState, setNormalizedLinesState] = useState<{ chapter: SourceChapterInput; lines: string[] } | null>(null);
+  const [prewarmChapters, setPrewarmChapters] = useState<SourceChapterInput[] | null>(null);
+  const [corpusFailedChapters, setCorpusFailedChapters] = useState<SourceChapterInput[] | null>(null);
+  const [linesFailedChapter, setLinesFailedChapter] = useState<SourceChapterInput | null>(null);
+  const [queryFailure, setQueryFailure] = useState<{ chapters: SourceChapterInput[]; query: string } | null>(null);
   const searchClientRef = useRef<BookSearchClient | null>(null);
   const article = useRef<HTMLDivElement>(null);
   const prevIndexRef = useRef(index);
@@ -110,6 +118,7 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
   const rawTerm = useMemo(() => searchable(deferredQuery, null), [deferredQuery]);
   const hasQuery = Boolean(query.replace(/\s/g, ""));
   const searching = Boolean(rawTerm);
+  const shouldIndexCorpus = hasQuery || prewarmChapters === book.chapters;
   const lines = useMemo(() => paragraphs(current.content), [current]);
 
   function getSearchClient(): BookSearchClient {
@@ -123,54 +132,97 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     return searchClientRef.current;
   }
 
+  function prewarmCorpus() {
+    if (sharedSimplifiedCorpusCache.has(book.chapters)) return;
+    setPrewarmChapters((prev) => (prev === book.chapters ? prev : book.chapters));
+  }
+
   useEffect(() => () => {
     searchClientRef.current?.dispose();
     searchClientRef.current = null;
   }, []);
 
   useEffect(() => {
-    if (!hasQuery) return;
+    if (shouldIndexCorpus || sharedSimplifiedCorpusCache.has(book.chapters)) return;
+    if (typeof window === "undefined") return;
+    const win = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const handle = win.requestIdleCallback(() => {
+        setPrewarmChapters(book.chapters);
+      }, { timeout: 2000 });
+      return () => {
+        win.cancelIdleCallback?.(handle);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      setPrewarmChapters(book.chapters);
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [book.chapters, shouldIndexCorpus]);
+
+  useEffect(() => {
+    if (!shouldIndexCorpus) return;
     const cached = sharedSimplifiedCorpusCache.get(book.chapters);
     if (cached) {
       setIndexedCorpus({ chapters: book.chapters, corpus: cached });
+      setCorpusFailedChapters(null);
       return;
     }
     let cancelled = false;
     void getSearchClient().indexCorpus(book.chapters).then((corpus) => {
-      if (!cancelled && corpus) {
+      if (cancelled) return;
+      if (corpus) {
         setIndexedCorpus({ chapters: book.chapters, corpus });
+        setCorpusFailedChapters(null);
+      } else {
+        setCorpusFailedChapters(book.chapters);
       }
     });
     return () => { cancelled = true; };
-  }, [book.chapters, hasQuery]);
+  }, [book.chapters, shouldIndexCorpus]);
 
   useEffect(() => {
     if (!searching) return;
     const cached = sharedSimplifiedQueryCache.get(deferredQuery);
     if (cached !== undefined) {
       setNormalizedQueryState({ query: deferredQuery, term: cached });
+      setQueryFailure(null);
       return;
     }
     let cancelled = false;
     void getSearchClient().normalizeQuery(deferredQuery).then((term) => {
-      if (!cancelled && term !== null) {
+      if (cancelled) return;
+      if (term !== null) {
         setNormalizedQueryState({ query: deferredQuery, term });
+        setQueryFailure(null);
+      } else {
+        setQueryFailure({ chapters: book.chapters, query: deferredQuery });
       }
     });
     return () => { cancelled = true; };
-  }, [deferredQuery, searching]);
+  }, [book.chapters, deferredQuery, searching]);
 
   useEffect(() => {
     if (!hasQuery) return;
     const cached = sharedSimplifiedChapterLinesCache.get(current);
     if (cached) {
       setNormalizedLinesState({ chapter: current, lines: cached });
+      setLinesFailedChapter(null);
       return;
     }
     let cancelled = false;
     void getSearchClient().normalizeChapterLines(current, lines).then((normalized) => {
-      if (!cancelled && normalized) {
+      if (cancelled) return;
+      if (normalized) {
         setNormalizedLinesState({ chapter: current, lines: normalized });
+        setLinesFailedChapter(null);
+      } else {
+        setLinesFailedChapter(current);
       }
     });
     return () => { cancelled = true; };
@@ -192,27 +244,39 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
         ? cachedQueryTerm
         : null;
   const settledSimplifiedTerm = simplifiedTerm ?? (searching ? normalizedQueryState?.term ?? null : null);
-  const queryNormalizationPending =
-    searching && Boolean(simplifiedCorpus || simplifiedLines) && simplifiedTerm === null;
+  const workerAvailable = typeof Worker !== "undefined";
+  const workerFailed =
+    corpusFailedChapters === book.chapters ||
+    linesFailedChapter === current ||
+    (searching && queryFailure?.chapters === book.chapters && queryFailure.query === deferredQuery);
+  const searchState = resolveBookSearchState({
+    searching,
+    workerAvailable,
+    workerFailed,
+    hasSimplifiedCorpus: Boolean(simplifiedCorpus),
+    hasSimplifiedLines: Boolean(simplifiedLines),
+    hasSimplifiedTerm: simplifiedTerm !== null,
+    hasSettledSimplifiedTerm: Boolean(settledSimplifiedTerm),
+  });
 
   const rawCorpus = useMemo(
-    () => (searching && !(simplifiedCorpus && settledSimplifiedTerm) ? getSearchCorpus(book.chapters, null) : null),
-    [book.chapters, searching, simplifiedCorpus, settledSimplifiedTerm],
+    () => (searchState.useSyncCorpusFallback ? getSearchCorpus(book.chapters, null) : null),
+    [book.chapters, searchState.useSyncCorpusFallback],
   );
-  const corpus = simplifiedCorpus && settledSimplifiedTerm ? simplifiedCorpus : rawCorpus;
-  const corpusTerm = simplifiedCorpus && settledSimplifiedTerm ? settledSimplifiedTerm : rawTerm;
+  const corpus = searchState.corpusReady ? simplifiedCorpus : rawCorpus;
+  const corpusTerm = searchState.corpusReady ? settledSimplifiedTerm ?? rawTerm : rawTerm;
   const visible = useMemo(
     () => (searching && corpus ? filterChapters(book.chapters, corpus, corpusTerm) : book.chapters),
     [book.chapters, corpus, corpusTerm, searching],
   );
 
   const rawNormalizedLines = useMemo(
-    () => (searching && !(simplifiedLines && settledSimplifiedTerm) ? lines.map((line) => searchable(line, null)) : null),
-    [lines, searching, simplifiedLines, settledSimplifiedTerm],
+    () => (searchState.useSyncLinesFallback ? lines.map((line) => searchable(line, null)) : null),
+    [lines, searchState.useSyncLinesFallback],
   );
-  const activeNormalizedLines = simplifiedLines && settledSimplifiedTerm ? simplifiedLines : rawNormalizedLines;
-  const highlightTerm = simplifiedLines && settledSimplifiedTerm ? settledSimplifiedTerm : rawTerm;
-  const hasSimplifiedHighlights = Boolean(simplifiedLines && settledSimplifiedTerm);
+  const activeNormalizedLines = searchState.linesReady ? simplifiedLines : rawNormalizedLines;
+  const highlightTerm = searchState.linesReady ? settledSimplifiedTerm ?? rawTerm : rawTerm;
+  const hasSimplifiedHighlights = searchState.linesReady;
 
   const content = useMemo(
     () => lines.map((line, i) => <p key={i}>{chapterText(line, activeNormalizedLines?.[i], highlightTerm)}</p>),
@@ -224,16 +288,16 @@ export const BookReader = memo(function BookReader({ book, title, author, index,
     const chapterChanged = prevIndexRef.current !== index;
     prevIndexRef.current = index;
     if (!el) return;
-    if (!chapterChanged && queryNormalizationPending) return;
+    if (!chapterChanged && (searchState.queryNormalizationPending || searchState.searchPending)) return;
     const match = el.querySelector("mark");
     if (match) match.scrollIntoView({ block: "center" });
     else el.scrollTop = 0;
-  }, [index, highlightTerm, hasSimplifiedHighlights, queryNormalizationPending]);
+  }, [index, highlightTerm, hasSimplifiedHighlights, searchState.queryNormalizationPending, searchState.searchPending]);
   function pick(next: number) {
     onIndex(next);
     setDrawer(false);
   }
-  const directory = <Directory visible={visible} searching={searching} totalCount={book.chapters.length} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} />;
+  const directory = <Directory visible={visible} searching={searching} searchPending={searchState.searchPending} totalCount={book.chapters.length} index={index} onPick={pick} covered={covered} reviews={reviews} query={query} onQuery={setQuery} onSearchFocus={prewarmCorpus} />;
   return <TooltipProvider delay={300}><div className="reading-room">
     <aside className="book-sidebar" aria-label="章节目录侧栏">{directory}</aside>
     <Drawer side="left" open={drawer} onOpenChange={setDrawer}>

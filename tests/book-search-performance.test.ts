@@ -9,6 +9,7 @@ import {
   findHighlightRange,
   getSearchCorpus,
   loadSimplifier,
+  resolveBookSearchState,
   searchable,
   type BookSearchWorkerLike,
   type BookSearchWorkerRequest,
@@ -356,6 +357,157 @@ describe("BookReader OpenCC worker and search caching", () => {
     });
   });
 
+  describe("Synchronous fallback gating and pending-state resolution", () => {
+    it("skips synchronous corpus and line normalization while the active worker is initializing", () => {
+      const chapters: SourceChapterInput[] = [
+        { index: 1, title: "第一章 牢獄之災", content: "許七安幽幽醒來，望見牢房鐵窗。" },
+      ];
+      const lines = paragraphs(chapters[0].content ?? "");
+      let syncCorpusCalls = 0;
+      let syncLineCalls = 0;
+
+      const initialState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: true,
+        workerFailed: false,
+        hasSimplifiedCorpus: false,
+        hasSimplifiedLines: false,
+        hasSimplifiedTerm: false,
+        hasSettledSimplifiedTerm: false,
+      });
+
+      assert.equal(initialState.workerFallbackActive, false);
+      assert.equal(initialState.useSyncCorpusFallback, false);
+      assert.equal(initialState.useSyncLinesFallback, false);
+      assert.equal(initialState.corpusReady, false);
+      assert.equal(initialState.linesReady, false);
+      assert.equal(initialState.searchPending, true);
+
+      const rawCorpus = initialState.useSyncCorpusFallback
+        ? (syncCorpusCalls++, getSearchCorpus(chapters, null))
+        : null;
+      const rawNormalizedLines = initialState.useSyncLinesFallback
+        ? (syncLineCalls++, lines.map((line) => searchable(line, null)))
+        : null;
+      assert.equal(rawCorpus, null);
+      assert.equal(rawNormalizedLines, null);
+      assert.equal(syncCorpusCalls, 0);
+      assert.equal(syncLineCalls, 0);
+
+      // Still pending when only corpus settled (lines/term not yet ready)
+      const partialState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: true,
+        workerFailed: false,
+        hasSimplifiedCorpus: true,
+        hasSimplifiedLines: false,
+        hasSimplifiedTerm: true,
+        hasSettledSimplifiedTerm: true,
+      });
+      assert.equal(partialState.useSyncCorpusFallback, false);
+      assert.equal(partialState.useSyncLinesFallback, false);
+      assert.equal(partialState.corpusReady, true);
+      assert.equal(partialState.linesReady, false);
+      assert.equal(partialState.searchPending, true);
+
+      // Settled once corpus, lines, and term are ready
+      const readyState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: true,
+        workerFailed: false,
+        hasSimplifiedCorpus: true,
+        hasSimplifiedLines: true,
+        hasSimplifiedTerm: true,
+        hasSettledSimplifiedTerm: true,
+      });
+      assert.equal(readyState.useSyncCorpusFallback, false);
+      assert.equal(readyState.useSyncLinesFallback, false);
+      assert.equal(readyState.corpusReady, true);
+      assert.equal(readyState.linesReady, true);
+      assert.equal(readyState.searchPending, false);
+      assert.equal(readyState.queryNormalizationPending, false);
+
+      // Follow-up keystroke while previous settled term is still available
+      const followUpQueryState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: true,
+        workerFailed: false,
+        hasSimplifiedCorpus: true,
+        hasSimplifiedLines: true,
+        hasSimplifiedTerm: false,
+        hasSettledSimplifiedTerm: true,
+      });
+      assert.equal(followUpQueryState.useSyncCorpusFallback, false);
+      assert.equal(followUpQueryState.useSyncLinesFallback, false);
+      assert.equal(followUpQueryState.searchPending, false);
+      assert.equal(followUpQueryState.queryNormalizationPending, true);
+    });
+
+    it("enables synchronous fallback when the worker fails on a non-cancelled request", () => {
+      const failedState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: true,
+        workerFailed: true,
+        hasSimplifiedCorpus: false,
+        hasSimplifiedLines: false,
+        hasSimplifiedTerm: false,
+        hasSettledSimplifiedTerm: false,
+      });
+
+      assert.equal(failedState.workerFallbackActive, true);
+      assert.equal(failedState.useSyncCorpusFallback, true);
+      assert.equal(failedState.useSyncLinesFallback, true);
+      assert.equal(failedState.searchPending, false);
+
+      // When not searching, synchronous fallback stays off even if worker failed
+      const idleFailedState = resolveBookSearchState({
+        searching: false,
+        workerAvailable: true,
+        workerFailed: true,
+        hasSimplifiedCorpus: false,
+        hasSimplifiedLines: false,
+        hasSimplifiedTerm: false,
+        hasSettledSimplifiedTerm: false,
+      });
+      assert.equal(idleFailedState.useSyncCorpusFallback, false);
+      assert.equal(idleFailedState.useSyncLinesFallback, false);
+      assert.equal(idleFailedState.searchPending, false);
+    });
+
+    it("enables synchronous fallback when Worker is unavailable until async fallback settles", () => {
+      const missingWorkerState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: false,
+        workerFailed: false,
+        hasSimplifiedCorpus: false,
+        hasSimplifiedLines: false,
+        hasSimplifiedTerm: false,
+        hasSettledSimplifiedTerm: false,
+      });
+
+      assert.equal(missingWorkerState.workerFallbackActive, true);
+      assert.equal(missingWorkerState.useSyncCorpusFallback, true);
+      assert.equal(missingWorkerState.useSyncLinesFallback, true);
+      assert.equal(missingWorkerState.searchPending, false);
+
+      // Once chunked async OpenCC fallback finishes, synchronous fallback turns off
+      const settledMissingWorkerState = resolveBookSearchState({
+        searching: true,
+        workerAvailable: false,
+        workerFailed: false,
+        hasSimplifiedCorpus: true,
+        hasSimplifiedLines: true,
+        hasSimplifiedTerm: true,
+        hasSettledSimplifiedTerm: true,
+      });
+      assert.equal(settledMissingWorkerState.useSyncCorpusFallback, false);
+      assert.equal(settledMissingWorkerState.useSyncLinesFallback, false);
+      assert.equal(settledMissingWorkerState.corpusReady, true);
+      assert.equal(settledMissingWorkerState.linesReady, true);
+      assert.equal(settledMissingWorkerState.searchPending, false);
+    });
+  });
+
   describe("Architecture & CSP guardrails", () => {
     it("instantiates a same-origin static worker URL and avoids main-thread loadSimplifier in BookReader", () => {
       const bookSearchSource = fs.readFileSync(
@@ -381,6 +533,54 @@ describe("BookReader OpenCC worker and search caching", () => {
         bookReaderSource,
         /function chapterText\(line: string, normalizedLine: string \| undefined, term: string\)/,
         "chapterText must consume pre-normalized paragraph lines instead of calling searchable per keystroke",
+      );
+    });
+
+    it("gates synchronous getSearchCorpus and rawNormalizedLines behind resolveBookSearchState and pre-warms worker indexing", () => {
+      const bookReaderSource = fs.readFileSync(
+        path.join(repoRoot, "src/components/book-reader.tsx"),
+        "utf8",
+      );
+
+      assert.match(
+        bookReaderSource,
+        /resolveBookSearchState\(/,
+        "BookReader must resolve fallback gating and searchPending through resolveBookSearchState",
+      );
+      assert.match(
+        bookReaderSource,
+        /searchState\.useSyncCorpusFallback \? getSearchCorpus\(book\.chapters, null\) : null/,
+        "BookReader must gate getSearchCorpus(book.chapters, null) on searchState.useSyncCorpusFallback",
+      );
+      assert.match(
+        bookReaderSource,
+        /searchState\.useSyncLinesFallback \? lines\.map\(\(line\) => searchable\(line, null\)\) : null/,
+        "BookReader must gate rawNormalizedLines on searchState.useSyncLinesFallback",
+      );
+      assert.doesNotMatch(
+        bookReaderSource,
+        /searching && !\(simplifiedCorpus && settledSimplifiedTerm\) \? getSearchCorpus/,
+        "BookReader must not unconditionally call getSearchCorpus while worker initialization is in flight",
+      );
+      assert.match(
+        bookReaderSource,
+        /!searchPending && visible\.length/,
+        "Directory must skip Enter-key navigation while searchPending is true",
+      );
+      assert.match(
+        bookReaderSource,
+        /searchState\.queryNormalizationPending \|\| searchState\.searchPending/,
+        "Scroll effect must not reset scrollTop while searchPending is true",
+      );
+      assert.match(
+        bookReaderSource,
+        /requestIdleCallback/,
+        "BookReader must schedule idle pre-warming for worker corpus indexing",
+      );
+      assert.match(
+        bookReaderSource,
+        /onFocus=\{onSearchFocus\}/,
+        "Directory search input must trigger corpus pre-warming on focus",
       );
     });
   });
