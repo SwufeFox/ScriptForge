@@ -188,6 +188,7 @@ export interface NodePositionStore {
   nudgePosition: (id: string, dx: number, dy: number) => void;
   deletePosition: (id: string) => void;
   subscribe: (listener: () => void) => () => void;
+  subscribePositionedIds: (listener: () => void) => () => void;
   subscribeEntity: (id: string, listener: () => void) => () => void;
 }
 
@@ -202,14 +203,21 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 export function createNodePositionStore(
   initial: Record<string, NodePos> = {},
 ): NodePositionStore {
-  let positions: Record<string, NodePos> = initial;
+  let positions: Record<string, NodePos> = { ...initial };
   let cachedPositions: Record<string, NodePos> = { ...initial };
   let positionedIds: ReadonlySet<string> = new Set(Object.keys(initial));
   const listeners = new Set<() => void>();
+  const positionedIdsListeners = new Set<() => void>();
   const entityListeners = new Map<string, Set<() => void>>();
 
   function notifyAll() {
     for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  function notifyPositionedIds() {
+    for (const listener of positionedIdsListeners) {
       listener();
     }
   }
@@ -237,15 +245,17 @@ export function createNodePositionStore(
     getCachedPositions: () => cachedPositions,
 
     setPositions(next: Record<string, NodePos>, options?: { resetCache?: boolean }) {
-      positions = next;
+      positions = { ...next };
       if (options?.resetCache) {
         cachedPositions = { ...next };
       } else {
         cachedPositions = { ...cachedPositions, ...next };
       }
       const nextIds = new Set(Object.keys(next));
-      if (!setsEqual(positionedIds, nextIds)) {
+      const idsChanged = !setsEqual(positionedIds, nextIds);
+      if (idsChanged) {
         positionedIds = nextIds;
+        notifyPositionedIds();
       }
       notifyAll();
       notifyAllEntities();
@@ -254,12 +264,13 @@ export function createNodePositionStore(
     updatePosition(id: string, pos: NodePos) {
       const nextPos = { x: pos.x, y: pos.y };
       const hadId = positionedIds.has(id);
-      positions = { ...positions, [id]: nextPos };
-      cachedPositions = { ...cachedPositions, [id]: nextPos };
+      positions[id] = nextPos;
+      cachedPositions[id] = nextPos;
       if (!hadId) {
         const nextIds = new Set(positionedIds);
         nextIds.add(id);
         positionedIds = nextIds;
+        notifyPositionedIds();
       }
       notifyAll();
       notifyEntity(id);
@@ -269,8 +280,8 @@ export function createNodePositionStore(
       const current = positions[id];
       if (!current) return;
       const nextPos = { x: current.x + dx, y: current.y + dy };
-      positions = { ...positions, [id]: nextPos };
-      cachedPositions = { ...cachedPositions, [id]: nextPos };
+      positions[id] = nextPos;
+      cachedPositions[id] = nextPos;
       notifyAll();
       notifyEntity(id);
     },
@@ -291,6 +302,7 @@ export function createNodePositionStore(
         const nextIds = new Set(positionedIds);
         nextIds.delete(id);
         positionedIds = nextIds;
+        notifyPositionedIds();
       }
       notifyAll();
       notifyEntity(id);
@@ -300,6 +312,13 @@ export function createNodePositionStore(
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+
+    subscribePositionedIds(listener: () => void) {
+      positionedIdsListeners.add(listener);
+      return () => {
+        positionedIdsListeners.delete(listener);
       };
     },
 
