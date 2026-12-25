@@ -390,7 +390,7 @@ interface BeatRowProps {
   live: LiveOutput;
   entityOptions: ScreenplayEntity[];
   entityIndex: EntityPreviewIndex;
-  screenplay: ScreenplayDocument;
+  getScreenplay: () => ScreenplayDocument;
   draftController: DraftController;
   onInspectEntity: (entityId: string) => void;
   onStartEdit: (index: number) => void;
@@ -414,7 +414,7 @@ const BeatRow = memo(function BeatRow({
   live,
   entityOptions,
   entityIndex,
-  screenplay,
+  getScreenplay,
   draftController,
   onInspectEntity,
   onStartEdit,
@@ -587,8 +587,8 @@ const BeatRow = memo(function BeatRow({
                 className="text-sm font-semibold tracking-wide text-foreground-intense"
                 entityId={beat.entity_id}
                 entityIndex={entityIndex}
+                getScreenplay={getScreenplay}
                 onInspectEntity={onInspectEntity}
-                screenplay={screenplay}
               />
             ) : (
               <span className="text-sm font-semibold text-foreground-muted">
@@ -1045,6 +1045,8 @@ export function ScriptStudio({
     screenplayRef.current = screenplay;
   }, [screenplay]);
 
+  const getScreenplay = useCallback(() => screenplayRef.current, []);
+
   useLayoutEffect(() => {
     runningRef.current = running;
   }, [running]);
@@ -1397,8 +1399,8 @@ export function ScriptStudio({
                         className="font-mono text-xs font-semibold text-foreground-intense"
                         entityId={currentScene.slugline.location_id}
                         entityIndex={entityIndex}
+                        getScreenplay={getScreenplay}
                         onInspectEntity={handleInspectEntity}
-                        screenplay={screenplay}
                       />
                     ) : (
                       <span>未指定地点</span>
@@ -1442,6 +1444,7 @@ export function ScriptStudio({
                         entityIndex={entityIndex}
                         entityOptions={entityOptions}
                         focused={focused}
+                        getScreenplay={getScreenplay}
                         index={index}
                         isEditing={isEditing}
                         key={index}
@@ -1458,7 +1461,6 @@ export function ScriptStudio({
                         savedBeat={savedBeat}
                         sceneId={currentScene.id}
                         sceneTitle={currentScene.title}
-                        screenplay={screenplay}
                         totalBeats={currentScene.beats.length}
                       />
                     );

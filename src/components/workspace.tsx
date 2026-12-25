@@ -221,6 +221,10 @@ export function Workspace() {
   const title = draft.title.trim() || book.title || script?.source.title || "未命名作品";
   const covered = useMemo(() => new Set(script?.scenes.flatMap(s => s.source_chapters)), [script?.scenes]);
   const reviews = useMemo(() => new Map(chapters?.filter(c => c.adaptation === null && !covered.has(c.index)).map(c => [c.index, c.review_note])), [chapters, covered]);
+  const reviewsRef = useRef(reviews);
+  useLayoutEffect(() => {
+    reviewsRef.current = reviews;
+  }, [reviews]);
   const unprocessed = useMemo(
     () => book.chapters.filter(c => !covered.has(c.index) && !reviews.has(c.index)).length,
     [book.chapters, covered, reviews],
@@ -541,7 +545,7 @@ export function Workspace() {
   const changeScript = useCallback((document: ScreenplayDocument) => {
     if (writing) { setError("助手正在写入剧本。请先停止任务再手动修改。"); return; }
     setPin(undefined);
-    if (reviews.size) {
+    if (reviewsRef.current.size) {
       const linked = new Set(document.scenes.flatMap(s => s.source_chapters));
       document = { ...document, source: { ...document.source, chapters: document.source.chapters.map(c => {
         if (c.adaptation !== null || !linked.has(c.index)) return c;
@@ -550,7 +554,7 @@ export function Workspace() {
       }) } };
     }
     edit(view === "graph" ? "编辑关系图谱" : "编辑场景", { document, rawEdit: null });
-  }, [writing, reviews, edit, view]);
+  }, [writing, edit, view]);
 
   const exportScript = useCallback(() => {
     const { snapshot, textError: currentTextError } = flushPendingText();
