@@ -60,7 +60,7 @@ function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "statu
       <p>{line}</p>
     </ScrollRegion> : !scene && <div className="activity-window" aria-hidden="true">
       <div className="activity-scroll">
-        {stream.slice(-4).map(({ id, text }) => <div key={id}>{text}</div>)}
+        {stream.slice(-4).map(({ id, text }) => <div key={id} className="truncate">{text}</div>)}
       </div>
     </div>}
     <div className="live-status" role="status">

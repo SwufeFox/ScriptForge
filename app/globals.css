@@ -157,8 +157,8 @@
 .agent-log { display: flex; min-height: 0; flex-direction: column; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: 1.25rem; gap: 1.5rem; line-height: 1.75; overflow-wrap: anywhere; }
 .activity-strip { padding: 0 .7rem .4rem; min-width: 0; }
 .activity-window { height: 2.75rem; mask-image: linear-gradient(transparent, black 77%); display: flex; align-items: flex-end; overflow: hidden; font-size: .8rem; letter-spacing: .025em; line-height: 1.5rem; opacity: .64; color: var(--foreground-strong); }
-.activity-scroll { width: 100%; overflow: hidden; mask-image: linear-gradient(90deg, black 78%, transparent); }
-.activity-scroll div { white-space: nowrap; font-family: var(--font-mono); width: max-content; }
+.activity-scroll { width: 100%; overflow: hidden; }
+.activity-scroll div { white-space: nowrap; font-family: var(--font-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .live-status { display: flex; gap: .65rem; align-items: center; color: var(--foreground-intense); font-size: .875rem; height: 2rem; }
 .live-status [data-slot=loader] { color: var(--print); }
 .live-text { max-height: min(12rem,22dvh); padding: .45rem .9rem; margin-bottom: .35rem; border-inline-start: 2px solid var(--print); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .96rem; line-height: 1.8; color: var(--foreground-intense); }
@@ -285,13 +285,11 @@
   .cinema-grass-img { animation: cinema-grass-gust 6.2s ease-in-out infinite; }
   .cinema-art[data-motion-paused="true"] :is(.cinema-stage, .cinema-bg-drift, .cinema-sky-glow, .cinema-lighthouse-beam, .cinema-lighthouse-halo, .cinema-lighthouse-core, .cinema-harbor-light, .cinema-mist-track-slow, .cinema-mist-track-fast, .cinema-woman-anchor, .cinema-grass-img) { animation-play-state: paused; }
   @keyframes feed-up { from { margin-block-start: -1.5rem; opacity: 0; } to { margin-block-start: 0; opacity: 1; } }
-  @keyframes pan-line { to { transform: translateX(min(0px, max(-100rem, calc(60cqw - 100%)))); } }
   @keyframes typing-caret { 50% { opacity: .15; } }
   .live-text p::after, .live-scene:last-child > :is(h2,p):last-child::after, .live-scene:last-child > [data-live-beat]:last-child p::after, .live-indicator { animation: typing-caret 1.1s ease-in-out infinite; }
   @keyframes ink-in { from { opacity: .55; } }
   [data-live-beat], .live-stage { animation: ink-in .24s ease-out; }
-  .activity-window { container-type: inline-size; }
-  .activity-scroll div { animation: feed-up .35s ease-out, pan-line 18s linear alternate infinite; }
+  .activity-scroll div { animation: feed-up .35s ease-out; }
   @keyframes ink-sweep { from { background-position: 140% 50%; } to { background-position: -40% 50%; } }
   .live-link { animation: follow-path 1.2s linear infinite; }
   .chapter-entry[data-working], [data-beat][data-working] { animation: ink-sweep 2.3s ease-in-out infinite; }

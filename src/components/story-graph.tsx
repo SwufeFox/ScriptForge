@@ -24,7 +24,6 @@ import { Button } from "@appica/ui-react/button";
 import { Chip } from "./chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
-import { ScrollArea } from "@appica/ui-react/scroll-area";
 import {
   Select,
   SelectContent,
@@ -94,7 +93,7 @@ import type {
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
 import { DirectEdit, useDirection } from "./direct-edit";
-import { buildAccessibleLabel, SelectableRowButton, StatusRegion } from "./a11y-primitives";
+import { AccessibleScrollArea, buildAccessibleLabel, SelectableRowButton, StatusRegion } from "./a11y-primitives";
 import { ToggleChip } from "./toggle-chip";
 import { Toggle } from "@appica/ui-react/toggle";
 import { ToggleGroup } from "@appica/ui-react/toggle-group";
@@ -1223,7 +1222,7 @@ const StoryGraphListView = memo(function StoryGraphListView({
 
   return (
     <div className="grid min-h-0 grid-cols-1 gap-3 max-md:grid-rows-2 md:grid-cols-2">
-      <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
+      <AccessibleScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2" label="实体列表">
         <div className="space-y-1.5">
           <h2 className="px-3 pt-1 pb-0.5 text-xs font-medium text-foreground-muted">实体列表</h2>
           {matches.length === 0 && (
@@ -1265,9 +1264,9 @@ const StoryGraphListView = memo(function StoryGraphListView({
             );
           })}
         </div>
-      </ScrollArea>
+      </AccessibleScrollArea>
 
-      <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
+      <AccessibleScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2" label="关系列表">
         <div className="space-y-1.5">
           <h2 className="px-3 pt-1 pb-0.5 text-xs font-medium text-foreground-muted">关系列表</h2>
           {visibleRelations.length === 0 ? (
@@ -1304,7 +1303,7 @@ const StoryGraphListView = memo(function StoryGraphListView({
             })
           )}
         </div>
-      </ScrollArea>
+      </AccessibleScrollArea>
     </div>
   );
 });
@@ -1460,7 +1459,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
       className="sf-inspector sf-animate-in flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-background lg:w-80"
     >
       {selectedEntity ? (
-        <ScrollArea className="min-h-0 flex-1">
+        <AccessibleScrollArea className="min-h-0 flex-1" label="实体详情">
           <div className="space-y-4 p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1634,9 +1633,9 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
               删除实体
             </Button>
           </div>
-        </ScrollArea>
+        </AccessibleScrollArea>
       ) : selectedRelation ? (
-        <ScrollArea className="min-h-0 flex-1">
+        <AccessibleScrollArea className="min-h-0 flex-1" label="关系详情">
           <div className="space-y-4 p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1757,7 +1756,7 @@ const StoryGraphInspector = memo(function StoryGraphInspector({
               删除关系
             </Button>
           </div>
-        </ScrollArea>
+        </AccessibleScrollArea>
       ) : null}
     </aside>
   );
