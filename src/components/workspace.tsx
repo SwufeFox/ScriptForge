@@ -710,7 +710,7 @@ export function Workspace() {
   }, []);
 
   return <DirectionContext.Provider value={direction}>
-    <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
+    <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"} data-surface={!active ? "dark" : undefined}>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
       saved={saved} running={running} onTab={navigate} onExport={exportScript} onOpen={open}
