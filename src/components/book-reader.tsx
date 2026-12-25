@@ -1,5 +1,6 @@
 "use client";
 
+import "@fontsource-variable/noto-serif-sc";
 import Image from "next/image";
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";

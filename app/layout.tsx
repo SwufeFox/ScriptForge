@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
-import "@fontsource-variable/noto-serif-sc";
 import { Providers } from "@/components/providers";
 import { SkipLink } from "@/components/skip-link";
 import "./globals.css";

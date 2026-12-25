@@ -58,6 +58,13 @@ registerHooks({
 
   load(url, context, nextLoad) {
     if (url.startsWith("file:")) {
+      if (url.endsWith(".css")) {
+        return {
+          format: "module",
+          source: "export {};\n",
+          shortCircuit: true,
+        };
+      }
       const filePath = fileURLToPath(url);
       if (url.includes("/node_modules/agent-loop-dsl/") && url.endsWith(".ts")) {
         const source = fs.readFileSync(filePath, "utf8");

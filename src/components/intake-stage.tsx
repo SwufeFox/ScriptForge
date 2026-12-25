@@ -65,7 +65,7 @@ export const IntakeStage = memo(function IntakeStage({
 
   return <>
     <CinemaWallpaper paused={effectivePaused} />
-    <h1 className="cinema-title book-type">从小说到剧本。</h1>
+    <h1 className="cinema-title">从小说到剧本。</h1>
     <footer className="agent-dock" aria-busy={!ready}>
       <div className="agent-column">
         <form className="agent-composer" onSubmit={event => {
