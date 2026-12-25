@@ -8,7 +8,7 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { createWorkspaceSaver, readWorkspace, sameDraftMeta, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspaceWithBaseline, restoreDraftFromUndo, sameDraftMeta, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
@@ -278,8 +278,9 @@ export function Workspace() {
 
   useEffect(() => {
     let mounted = true;
-    readWorkspace().then(async stored => {
-      if (!mounted || !stored) return;
+    readWorkspaceWithBaseline().then(async loaded => {
+      if (!mounted || !loaded) return;
+      const { snapshot: stored, baseline } = loaded;
       let initialTextError = "";
       if (stored.rawEdit != null) {
         try {
@@ -299,6 +300,7 @@ export function Workspace() {
         }
       }
       if (!mounted) return;
+      if (baseline) saver.hydrate(baseline);
       workspaceEpochRef.current += 1;
       textErrorRef.current = initialTextError;
       dataRef.current = stored;
@@ -312,7 +314,7 @@ export function Workspace() {
     }).catch(() => { if (mounted) setSaved("failed"); })
       .finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
-  }, []);
+  }, [saver]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -531,7 +533,7 @@ export function Workspace() {
     setGraph(undefined);
     const reading = !document || view === "source";
     if (reading) setView("source");
-    edit("撤回助手改动", { document, original, rawEdit, reading, draft: before.draft ?? draft,
+    edit("撤回助手改动", { document, original, rawEdit, reading, draft: restoreDraftFromUndo(draft, before),
       scene: document?.scenes.find(s => s.id === scene)?.id ?? document?.scenes[0]?.id ?? null,
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     }, previousText);
