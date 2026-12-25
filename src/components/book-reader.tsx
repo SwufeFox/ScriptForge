@@ -68,7 +68,12 @@ function Directory({ visible, searching, totalCount, index, onPick, covered, rev
           className="chapter-entry" data-working={reading.has(chapter.index) || undefined} onClick={() => onPick(chapter.index)}>
           <span className="flex items-center justify-between gap-2">
             {number && <span className="chapter-label">{number}</span>}
-            {reading.has(chapter.index) ? <Loader variant="dots" aria-label="正在查阅" currentColor className="ms-auto text-xl" />
+            {reading.has(chapter.index) ? (
+              <span className="ms-auto inline-flex items-center">
+                <Loader variant="dots" currentColor className="text-xl" />
+                <span className="sr-only">正在查阅</span>
+              </span>
+            )
               : covered.has(chapter.index) && <StatusIcon icon={Check} label="已有剧本" className="ms-auto" iconClassName="size-3.5 text-success-emphasis" />}
             {reviews.has(chapter.index) && <span className="ms-auto text-xs text-warning-emphasis">待核对</span>}
           </span>

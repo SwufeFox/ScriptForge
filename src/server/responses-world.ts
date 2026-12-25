@@ -278,12 +278,14 @@ ${declarations.filter(t => t !== output).map(t => `${t.name} ${t.description} ${
       if (!response.body) throw new GenerationError("模型没有返回内容。");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = "";
+      let streamDone = false;
       const items: unknown[] = [];
       const calls = new Map<number, ReturnType<typeof componentStream>>();
       const draft = outputTool && onStream && componentStream(outputTool.id, outputTool.name, onStream);
       try {
         while (true) {
           const { value, done } = await reader.read();
+          if (done) streamDone = true;
           const lines = (pending + (value ?? "")).split(/\r?\n/);
           pending = done ? "" : lines.pop()!;
           for (const line of lines) {
@@ -332,6 +334,9 @@ ${declarations.filter(t => t !== output).map(t => `${t.name} ${t.description} ${
         if (error instanceof TypeError && error.cause) throw new InterruptedResponse("模型输出中断，请继续未完成的章节。");
         throw error;
       } finally {
+        if (!streamDone) {
+          await reader.cancel().catch(() => {});
+        }
         reader.releaseLock();
       }
     },

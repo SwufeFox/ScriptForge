@@ -10,10 +10,14 @@ export interface LoaderProps extends Omit<ComponentProps<"span">, "children"> {
 export function Loader({
   variant: _variant = "dots",
   currentColor = false,
-  "aria-label": label = "Loading",
+  role,
+  "aria-label": ariaLabel,
+  "aria-hidden": _ariaHidden,
   className,
   ...props
 }: LoaderProps) {
+  const isStatus = role === "status";
+  const statusLabel = ariaLabel?.trim() || "加载中";
   const classes = [
     "inline-flex shrink-0 items-center justify-center align-middle",
     className,
@@ -24,7 +28,8 @@ export function Loader({
   return (
     <span
       data-slot="loader"
-      role="status"
+      role={isStatus ? "status" : role}
+      aria-hidden={isStatus ? undefined : "true"}
       className={classes}
       {...props}
     >
@@ -40,7 +45,7 @@ export function Loader({
           <circle key={cx} cx={cx} cy={6} r={4} className="sf-loader-dot" />
         ))}
       </svg>
-      <span className="sr-only">{label}</span>
+      {isStatus ? <span className="sr-only">{statusLabel}</span> : null}
     </span>
   );
 }

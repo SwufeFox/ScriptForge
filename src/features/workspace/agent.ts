@@ -9,7 +9,7 @@ import { draftFromScript } from "./form";
 import { hydrateRequestChapters } from "./mapper";
 import { recordChange } from "./revisions";
 import { createLiveOutput } from "./live-output";
-import type { AgentAction, ConversationTurn, Snapshot } from "./storage";
+import { toDraftMeta, type AgentAction, type ConversationTurn, type Snapshot } from "./storage";
 
 export type AgentRequest =
   | { kind: "adapt"; chapter?: number }
@@ -456,7 +456,7 @@ export function useAgent(
             const book = parseManuscript(value);
             if (!book.words) throw new Error("替换后原文为空，已保留原稿。");
             updatedDraft = { ...data.draft, rawText: value };
-            undo.draft = data.draft;
+            undo.rawText = data.draft.rawText;
             if (originalDoc) {
               const delta = result.replacement.length - target.excerpt.length;
               const index = payload.context?.chapter ?? 1;
@@ -466,6 +466,7 @@ export function useAgent(
               });
               if (book.indexed && book.chapters.length !== chapters.length) {
                 updatedDraft = data.draft;
+                delete undo.rawText;
                 throw new Error("替换会改变章节划分，已保留原稿。请在编辑原文中调整目录。");
               }
               const body = (book.chapters[index - 1]?.content ?? value).replace(/\s/g, "");
@@ -485,7 +486,7 @@ export function useAgent(
           const metadata = draftFromScript(current, updatedDraft.rawText);
           if (metadata.title !== payload.source.title || metadata.author !== payload.source.author || metadata.style !== payload.adaptation.style ||
               metadata.audience !== payload.adaptation.audience || metadata.notesText !== payload.adaptation.notes.join("\n")) {
-            undo.draft = data.draft;
+            undo.draftMeta = toDraftMeta(data.draft);
             updatedDraft = metadata;
           }
         }
