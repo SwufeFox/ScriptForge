@@ -30,6 +30,9 @@ registerHooks({
     if (specifier === "next/server") {
       return nextResolve("next/server.js", context);
     }
+    if (specifier === "next/dynamic") {
+      return nextResolve("next/dynamic.js", context);
+    }
 
     if (specifier.startsWith("@/")) {
       const resolved = tryResolveFile(path.join(repoRoot, "src", specifier.slice(2)));

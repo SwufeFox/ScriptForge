@@ -232,11 +232,10 @@ const GraphEdge = memo(function GraphEdge({
           emphasized
             ? "var(--color-primary)"
             : isDimmed
-              ? "var(--color-border)"
-              : "var(--color-border-strong)"
+              ? "var(--graph-edge-dimmed)"
+              : "var(--graph-edge)"
         }
-        strokeDasharray={isLive ? "5 4" : undefined}
-        strokeOpacity={isDimmed ? 0.65 : 1}
+        strokeDasharray={isLive ? "5 4" : isDimmed ? "4 3" : undefined}
         className={isLive ? "live-link" : undefined}
         strokeWidth={emphasized ? 2 : isDimmed ? 1.25 : 1.35}
       />
@@ -278,8 +277,8 @@ const GraphEdge = memo(function GraphEdge({
             emphasized
               ? "var(--color-primary)"
               : isDimmed
-                ? "var(--color-border-muted)"
-                : "var(--color-border)"
+                ? "var(--graph-edge-dimmed)"
+                : "var(--graph-edge)"
           }
           strokeWidth={1}
           width={labelWidth}
@@ -414,11 +413,17 @@ const GraphNode = memo(function GraphNode({
       <circle
         fill="var(--color-background)"
         r={radius}
-        stroke={isSelected ? "var(--color-primary)" : style.cssColor}
-        strokeOpacity={dimmed ? 0.4 : 1}
+        stroke={
+          isSelected
+            ? "var(--color-primary)"
+            : dimmed
+              ? "var(--graph-edge-dimmed)"
+              : style.cssColor
+        }
+        strokeDasharray={dimmed && !isSelected ? "3 2" : undefined}
         strokeWidth={isSelected ? 2.5 : 2}
       />
-      <circle fill={style.cssColor} fillOpacity={dimmed ? 0.5 : 1} r={5} />
+      <circle fill={style.cssColor} r={5} />
 
       <text
         dominantBaseline="hanging"
@@ -957,7 +962,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
               >
                 <path
                   d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
-                  fill="var(--color-border-emphasis)"
+                  fill="var(--graph-arrow)"
                 />
               </marker>
               <marker
@@ -970,8 +975,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
               >
                 <path
                   d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
-                  fill="var(--color-border-strong)"
-                  fillOpacity={0.7}
+                  fill="var(--graph-edge-dimmed)"
                 />
               </marker>
               <marker

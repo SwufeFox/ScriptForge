@@ -132,7 +132,7 @@ function slugId(name: string): string {
   return clean || "item";
 }
 
-function uniqueId(prefix: string, base: string, existing: Set<string>): string {
+function uniqueId(prefix: string, base: string, existing: { has(key: string): boolean }): string {
   const root = `${prefix}_${slugId(base)}`;
   if (!existing.has(root)) {
     return root;
@@ -262,6 +262,30 @@ export function buildTools(
 
   const ok = (value: unknown) => ({ text: JSON.stringify(value) });
   const fail = (message: string) => ({ text: message, isError: true });
+
+  let indexedEntities: ScreenplayEntity[] | null = null;
+  let indexedLength = -1;
+  const entityById = new Map<string, ScreenplayEntity>();
+  const entityByKey = new Map<string, ScreenplayEntity>();
+
+  function syncEntityIndex(entities: ScreenplayEntity[]) {
+    if (indexedEntities === entities && indexedLength === entities.length) {
+      return;
+    }
+    entityById.clear();
+    entityByKey.clear();
+    for (const item of entities) {
+      if (!entityById.has(item.id)) {
+        entityById.set(item.id, item);
+      }
+      const itemKey = subjectKey(item.type, item.name);
+      if (!entityByKey.has(itemKey)) {
+        entityByKey.set(itemKey, item);
+      }
+    }
+    indexedEntities = entities;
+    indexedLength = entities.length;
+  }
 
   const conversations = Array.isArray(req.context?.conversation) ? req.context.conversation : [];
   const revisions = Array.isArray(req.context?.revisions) ? req.context.revisions : [];
@@ -639,11 +663,23 @@ export function buildTools(
         if (!name) return fail("name 不能为空");
         const requestedId = asString(args.id).trim();
         const entities = ensureWritableCollection(state, "entities");
-        const existing =
-          entities.find((item) => item.id === requestedId) ??
-          entities.find(item => subjectKey(item.type, item.name) === subjectKey(type, name));
+        syncEntityIndex(entities);
+        const key = subjectKey(type, name);
+        const existingById = entityById.get(requestedId);
+        const existing = existingById ?? entityByKey.get(key);
         const incomingProperties = asProperties(args.properties);
         if (existing) {
+          if (existingById && (existing.type !== type || existing.name !== name)) {
+            const previousKey = subjectKey(existing.type, existing.name);
+            if (previousKey !== key) {
+              if (entityByKey.get(previousKey) === existing) {
+                entityByKey.delete(previousKey);
+              }
+              if (!entityByKey.has(key)) {
+                entityByKey.set(key, existing);
+              }
+            }
+          }
           existing.type = type;
           existing.name = name;
           existing.properties = { ...existing.properties, ...incomingProperties };
@@ -651,14 +687,19 @@ export function buildTools(
         }
         const entity: ScreenplayEntity = {
           id:
-            requestedId && !entities.some((item) => item.id === requestedId)
+            requestedId && !entityById.has(requestedId)
               ? requestedId
-              : uniqueId("ent", name, new Set(entities.map(item => item.id))),
+              : uniqueId("ent", name, entityById),
           type,
           name,
           properties: incomingProperties,
         };
         entities.push(entity);
+        entityById.set(entity.id, entity);
+        if (!entityByKey.has(key)) {
+          entityByKey.set(key, entity);
+        }
+        indexedLength = entities.length;
         return ok({ entity });
       },
     ),

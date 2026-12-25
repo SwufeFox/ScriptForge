@@ -20,6 +20,15 @@
   --focus-ring: var(--print);
   --focus-ring-input: var(--print);
   --focus-ring-primary: var(--print);
+  --border-control: oklch(0.6 0.024 258);
+  --graph-edge: oklch(0.58 0.026 258);
+  --graph-edge-dimmed: oklch(0.635 0.018 258);
+  --graph-arrow: oklch(0.5 0.03 258);
+  --chart-1: oklch(0.54 0.19 258);
+  --chart-2: oklch(0.56 0.115 163);
+  --chart-3: oklch(0.58 0.135 52);
+  --chart-4: oklch(0.55 0.12 238);
+  --chart-5: oklch(0.55 0.2 25);
 }
 .dark {
   --studio: oklch(.195 .014 241);
@@ -33,6 +42,15 @@
   --focus-ring: var(--print);
   --focus-ring-input: var(--print);
   --focus-ring-primary: var(--print);
+  --border-control: oklch(0.58 0.026 258);
+  --graph-edge: oklch(0.6 0.026 258);
+  --graph-edge-dimmed: oklch(0.54 0.02 258);
+  --graph-arrow: oklch(0.68 0.024 258);
+  --chart-1: oklch(0.68 0.15 256);
+  --chart-2: oklch(0.72 0.14 163);
+  --chart-3: oklch(0.74 0.16 56);
+  --chart-4: oklch(0.71 0.12 234);
+  --chart-5: oklch(0.68 0.18 23);
 }
 [data-surface="dark"] {
   --focus-ring: oklch(.78 .105 220);
@@ -154,7 +172,7 @@
   .script-stage { --rail-left: max(1.5rem, calc(50vw - 46.5rem)); --scene-width: clamp(12rem,16vw,17rem); padding-inline-start: calc(3rem + var(--scene-width)); }
   .scene-rail { position: absolute; inset: 1.25rem auto 0 var(--rail-left); width: var(--scene-width); }
 }
-.agent-composer { padding: .66rem .85rem; border: 1px solid var(--border-strong); background: var(--background); border-radius: var(--radius-2xl); box-shadow: var(--shadow-sm); transition: border-color var(--duration-fast); }
+.agent-composer { padding: .66rem .85rem; border: 1px solid var(--border-control); background: var(--background); border-radius: var(--radius-2xl); box-shadow: var(--shadow-sm); transition: border-color var(--duration-fast); }
 .agent-composer:focus-within { border-color: var(--print); outline: 2px solid var(--focus-ring-primary); outline-offset: 2px; }
 .agent-composer textarea { display: block; width: 100%; min-height: 2rem; max-height: 18dvh; resize: none; padding: .15rem .35rem; line-height: 1.7; font-size: 1rem; border: 0; background: transparent; box-shadow: none; border-radius: var(--radius-sm); }
 .agent-composer textarea:focus-visible { outline: 2px solid var(--focus-ring-input); outline-offset: 2px; }
@@ -201,7 +219,7 @@
 .changes button:hover { background: var(--background-muted); }
 .agent-context { padding-inline: .35rem; color: var(--print); min-width: 0; }
 .agent-column .composer-glow { --gradient-glow-opacity: .32; }
-.agent-dock[data-running] .agent-composer { border-color: var(--border); }
+.agent-dock[data-running] .agent-composer { border-color: var(--border-control); }
 .agent-anchor { display: flex; align-items: center; gap: .25rem; color: var(--print); }
 .agent-anchor[data-pinned] { width: fit-content; max-width: 100%; min-height: 1.65rem; background: var(--background-muted); border-radius: var(--radius-lg); padding-inline: .55rem .25rem; margin: 0 .4rem .45rem; }
 .agent-request blockquote, .agent-excerpt { border-inline-start: 2px solid var(--border-strong); color: var(--foreground-muted); font-size: .8125rem; margin: .35rem .1rem .4rem; padding-inline-start: .65rem; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7rem; overflow: auto; }
@@ -258,7 +276,7 @@
 }
 @layer components {
   [data-slot="loader"] { font-size: 2.5rem; }
-  .directory .book-search { flex-shrink: 0; height: 2.3rem; background: var(--studio); border-color: var(--border); border-radius: var(--radius-lg); }
+  .directory .book-search { flex-shrink: 0; height: 2.3rem; background: var(--studio); --border-strong: var(--border-control); border-color: var(--border-control); border-radius: var(--radius-lg); }
   .directory .book-search:focus-within { outline: 2px solid transparent; outline-offset: 2px; }
 }
 @media (prefers-reduced-motion: no-preference) {

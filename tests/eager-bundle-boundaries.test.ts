@@ -79,9 +79,10 @@ function makeSnapshot(doc: ScreenplayDocument, rawEdit: string | null = null): S
 }
 
 describe("Eager bundle boundaries", () => {
-  it("keeps toast, tooltip, dialog, direct-edit, and formats.ts out of eager module static imports", () => {
+  it("keeps toast, tooltip, dialog, dropdown-menu, direct-edit, and formats.ts out of eager module static imports", () => {
     const eagerFiles = [
       "src/components/providers.tsx",
+      "src/components/studio-header.tsx",
       "src/components/workspace.tsx",
       "src/components/direction-context.tsx",
       "src/features/workspace/agent.ts",
@@ -92,6 +93,7 @@ describe("Eager bundle boundaries", () => {
       "@appica/ui-react/toast",
       "@appica/ui-react/tooltip",
       "@appica/ui-react/dialog",
+      "@appica/ui-react/dropdown-menu",
       "./direct-edit",
       "../lib/formats",
       "../../lib/formats",
@@ -126,6 +128,20 @@ describe("Eager bundle boundaries", () => {
     assert.match(confirmDialog, /className="max-w-sm"/);
     assert.match(confirmDialog, /取消/);
     assert.match(confirmDialog, /确定/);
+  });
+
+  it("defers StudioHeader overflow menu to studio-overflow-menu.tsx with accessible fallback attributes", () => {
+    const studioHeader = readSource("src/components/studio-header.tsx");
+    assert.match(studioHeader, /dynamic\(/);
+    assert.match(studioHeader, /import\(["']\.\/studio-overflow-menu["']\)/);
+    assert.match(studioHeader, /aria-label="更多"/);
+    assert.match(studioHeader, /aria-haspopup="menu"/);
+    assert.match(studioHeader, /aria-expanded=\{false\}/);
+
+    const overflowMenu = readSource("src/components/studio-overflow-menu.tsx");
+    const overflowImports = getStaticImportSpecifiers(overflowMenu);
+    assert.equal(overflowImports.includes("@appica/ui-react/dropdown-menu"), true);
+    assert.equal(overflowImports.includes("@appica/ui-react/hooks/use-theme"), true);
   });
 });
 

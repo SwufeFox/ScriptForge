@@ -48,10 +48,12 @@ describe("Local CSS primitives (Chip, ToggleChip, Loader) bundle and ARIA regres
     assert.deepEqual(violations, []);
   });
 
-  it("renders Loader with role=status, sr-only label, currentColor toggle, and three static fallback SVG dots", () => {
+  it("renders Loader decoratively by default and supports opt-in role=status with Chinese sr-only labels", () => {
     const defaultHtml = renderToStaticMarkup(React.createElement(Loader));
-    assert.match(defaultHtml, /<span[^>]*data-slot="loader"[^>]*role="status"/);
-    assert.match(defaultHtml, /<span class="sr-only">Loading<\/span>/);
+    assert.match(defaultHtml, /^<span[^>]*data-slot="loader"[^>]*aria-hidden="true"/);
+    assert.doesNotMatch(defaultHtml, /\brole="status"/);
+    assert.doesNotMatch(defaultHtml, /<span class="sr-only">/);
+    assert.doesNotMatch(defaultHtml, /Loading/);
     assert.match(defaultHtml, /<svg[^>]*width="0\.8em"[^>]*height="0\.35em"[^>]*viewBox="0 0 28 12"[^>]*aria-hidden="true"/);
     assert.match(defaultHtml, /text-primary/);
     assert.doesNotMatch(defaultHtml, /text-current/);
@@ -60,19 +62,34 @@ describe("Local CSS primitives (Chip, ToggleChip, Loader) bundle and ARIA regres
     assert.match(defaultHtml, /<circle[^>]*cx="14"[^>]*cy="6"[^>]*r="4"/);
     assert.match(defaultHtml, /<circle[^>]*cx="24"[^>]*cy="6"[^>]*r="4"/);
 
+    const statusDefaultHtml = renderToStaticMarkup(
+      React.createElement(Loader, { role: "status" }),
+    );
+    const statusOuterTag = statusDefaultHtml.match(/^<span\b[^>]*>/)?.[0] ?? "";
+    assert.match(statusOuterTag, /data-slot="loader"/);
+    assert.match(statusOuterTag, /role="status"/);
+    assert.doesNotMatch(statusOuterTag, /\baria-hidden=/);
+    assert.doesNotMatch(statusOuterTag, /\baria-label=/);
+    assert.match(statusDefaultHtml, /<span class="sr-only">加载中<\/span>/);
+
     const customHtml = renderToStaticMarkup(
       React.createElement(Loader, {
+        role: "status",
         variant: "dots",
         currentColor: true,
         "aria-label": "正在查阅",
         className: "ms-auto text-xl",
       }),
     );
-    assert.match(customHtml, /<span[^>]*data-slot="loader"[^>]*role="status"[^>]*class="[^"]*ms-auto text-xl"/);
+    const customOuterTag = customHtml.match(/^<span\b[^>]*>/)?.[0] ?? "";
+    assert.match(customOuterTag, /data-slot="loader"/);
+    assert.match(customOuterTag, /role="status"/);
+    assert.match(customOuterTag, /class="[^"]*ms-auto text-xl"/);
+    assert.doesNotMatch(customOuterTag, /\baria-hidden=/);
+    assert.doesNotMatch(customOuterTag, /aria-label="正在查阅"/);
     assert.match(customHtml, /<span class="sr-only">正在查阅<\/span>/);
     assert.match(customHtml, /text-current/);
     assert.doesNotMatch(customHtml, /text-primary/);
-    assert.doesNotMatch(customHtml, /aria-label="正在查阅"/);
   });
 
   it("renders Chip as a native button with data-slot=chip, exact size classes, and disabled focus attributes", () => {
