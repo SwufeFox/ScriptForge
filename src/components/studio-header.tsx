@@ -1,12 +1,65 @@
 "use client";
 
-import { memo, type RefObject } from "react";
+import dynamic from "next/dynamic";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from "react";
 import { Button } from "@appica/ui-react/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
-import { useTheme } from "@appica/ui-react/hooks/use-theme";
-import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Key, Lock, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
+import { Dots, Download, FolderOpen, Lock, Message } from "@appica/icons-react";
 import { buildAccessibleLabel, StatusRegion } from "./a11y-primitives";
 import type { StudioTab } from "./result-panel";
+
+interface OverflowMenuFallbackHandlers {
+  fallbackRef: (node: HTMLButtonElement | null) => void;
+  onPointerEnter: () => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onFocus: () => void;
+  onBlur: (event: FocusEvent<HTMLButtonElement>) => void;
+  onClick: () => void;
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+}
+
+const OverflowMenuFallbackContext = createContext<OverflowMenuFallbackHandlers | null>(null);
+
+function OverflowMenuFallbackButton() {
+  const handlers = useContext(OverflowMenuFallbackContext);
+  return (
+    <Button
+      ref={handlers?.fallbackRef}
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      aria-label="更多"
+      title="更多"
+      aria-haspopup="menu"
+      aria-expanded={false}
+      onPointerEnter={handlers?.onPointerEnter}
+      onPointerDown={handlers?.onPointerDown}
+      onFocus={handlers?.onFocus}
+      onBlur={handlers?.onBlur}
+      onClick={handlers?.onClick}
+      onKeyDown={handlers?.onKeyDown}
+    >
+      <Dots />
+    </Button>
+  );
+}
+
+const StudioOverflowMenu = dynamic(
+  () => import("./studio-overflow-menu").then((m) => m.StudioOverflowMenu),
+  { loading: () => <OverflowMenuFallbackButton /> },
+);
 
 interface StudioHeaderProps {
   title: string;
@@ -37,8 +90,125 @@ interface StudioHeaderProps {
 
 export const StudioHeader = memo(function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
   authenticated, onAuth, historyOpen, historyPanelId, historyButtonRef, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
-  const { resolvedTheme, setTheme } = useTheme();
-  const dark = resolvedTheme === "dark";
+  const [menuRequested, setMenuRequested] = useState(false);
+  const [menuLoaded, setMenuLoaded] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menuOpen;
+  const restoreFocusRef = useRef(false);
+  const openedByPointerDownRef = useRef(false);
+  const fallbackNodeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!menuRequested || menuLoaded) return;
+
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        restoreFocusRef.current = false;
+        openedByPointerDownRef.current = false;
+        setMenuOpen(false);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && fallbackNodeRef.current?.contains(target)) {
+        return;
+      }
+      restoreFocusRef.current = false;
+      openedByPointerDownRef.current = false;
+      setMenuOpen(false);
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+    };
+  }, [menuRequested, menuLoaded]);
+
+  const handleFallbackRef = useCallback((node: HTMLButtonElement | null) => {
+    fallbackNodeRef.current = node;
+    if (node && restoreFocusRef.current && document.activeElement !== node) {
+      node.focus();
+    }
+  }, []);
+
+  const handleTriggerRef = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    openedByPointerDownRef.current = false;
+    setMenuLoaded(true);
+    if (restoreFocusRef.current && !menuOpenRef.current) {
+      restoreFocusRef.current = false;
+      node.focus();
+    }
+  }, []);
+
+  const handleFallbackPointerEnter = useCallback(() => {
+    setMenuRequested(true);
+  }, []);
+
+  const handleFallbackPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    openedByPointerDownRef.current = true;
+    setMenuRequested(true);
+    setMenuOpen((prev) => !prev);
+  }, []);
+
+  const handleFallbackFocus = useCallback(() => {
+    restoreFocusRef.current = true;
+    setMenuRequested(true);
+  }, []);
+
+  const handleFallbackBlur = useCallback((event: FocusEvent<HTMLButtonElement>) => {
+    if (event.relatedTarget && event.relatedTarget !== fallbackNodeRef.current) {
+      restoreFocusRef.current = false;
+    }
+  }, []);
+
+  const handleFallbackClick = useCallback(() => {
+    if (openedByPointerDownRef.current) {
+      openedByPointerDownRef.current = false;
+      return;
+    }
+    setMenuRequested(true);
+    setMenuOpen((prev) => !prev);
+  }, []);
+
+  const handleFallbackKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      restoreFocusRef.current = true;
+      setMenuRequested(true);
+      setMenuOpen(true);
+    }
+  }, []);
+
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      restoreFocusRef.current = false;
+    }
+    setMenuOpen(nextOpen);
+  }, []);
+
+  const fallbackHandlers = useMemo<OverflowMenuFallbackHandlers>(() => ({
+    fallbackRef: handleFallbackRef,
+    onPointerEnter: handleFallbackPointerEnter,
+    onPointerDown: handleFallbackPointerDown,
+    onFocus: handleFallbackFocus,
+    onBlur: handleFallbackBlur,
+    onClick: handleFallbackClick,
+    onKeyDown: handleFallbackKeyDown,
+  }), [
+    handleFallbackRef,
+    handleFallbackPointerEnter,
+    handleFallbackPointerDown,
+    handleFallbackFocus,
+    handleFallbackBlur,
+    handleFallbackClick,
+    handleFallbackKeyDown,
+  ]);
+
   return <header className="studio-bar">
     <div className="flex min-w-0 items-center gap-3">
       <span className="wordmark" translate="no">
@@ -87,22 +257,31 @@ export const StudioHeader = memo(function StudioHeader({ title, active, hasSourc
       {title && <Button ref={historyButtonRef} aria-label={buildAccessibleLabel("历史", "历史对话与改动")} title="历史对话与改动" aria-controls={historyPanelId} aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
       <Button className="open-file" aria-label={buildAccessibleLabel(title ? "打开" : "打开文件", "打开文件")} title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
       {hasScript && <Button aria-label={buildAccessibleLabel("导出")} title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
-      <DropdownMenu>
-        <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="更多" title="更多" />}><Dots /></DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {onLinked && <DropdownMenuItem onClick={onLinked}><FileDiff />查看本章剧本</DropdownMenuItem>}
-          {onChapter && <DropdownMenuItem disabled={running} onClick={onChapter}><Book />改编本章</DropdownMenuItem>}
-          {onBook && <DropdownMenuItem disabled={running} onClick={onBook}><Book />{resuming ? "继续改编全书" : "改编全书"}</DropdownMenuItem>}
-          {(onLinked || onChapter || onBook) && <DropdownMenuSeparator />}
-          <DropdownMenuItem disabled={running} onClick={onSettings}><AdjustmentsHorizontal />改编设定</DropdownMenuItem>
-          {(hasScript || hasSource) && <DropdownMenuItem disabled={running} onClick={onSource}><Edit />{hasSource ? "编辑原文" : "补充原文"}</DropdownMenuItem>}
-          {hasOriginal && <DropdownMenuItem disabled={running} onClick={onReset}><Refresh />恢复初稿</DropdownMenuItem>}
-          <DropdownMenuItem disabled={running} onClick={onAuth}><Key />{authenticated ? "访问凭证（已验证）" : "验证访问口令"}</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setTheme(dark ? "light" : "dark")}>{dark ? <Sun /> : <Moon />}{dark ? "浅色模式" : "深色模式"}</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem disabled={running} onClick={onNew}><Plus />新建作品</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <OverflowMenuFallbackContext.Provider value={fallbackHandlers}>
+        {menuRequested ? (
+          <StudioOverflowMenu
+            open={menuOpen}
+            onOpenChange={handleOpenChange}
+            triggerRef={handleTriggerRef}
+            hasSource={hasSource}
+            hasScript={hasScript}
+            hasOriginal={hasOriginal}
+            running={running}
+            authenticated={authenticated}
+            resuming={resuming}
+            onNew={onNew}
+            onReset={onReset}
+            onSettings={onSettings}
+            onSource={onSource}
+            onAuth={onAuth}
+            onChapter={onChapter}
+            onBook={onBook}
+            onLinked={onLinked}
+          />
+        ) : (
+          <OverflowMenuFallbackButton />
+        )}
+      </OverflowMenuFallbackContext.Provider>
     </div>
   </header>;
 });

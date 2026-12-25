@@ -8,7 +8,7 @@ import { useAgent, type AgentRequest } from "../features/workspace/agent";
 import { blankWorkspaceFormValues, draftFromScript, type WorkspaceFormValues } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { recordChange } from "../features/workspace/revisions";
-import { createWorkspaceSaver, readWorkspace, sameDraftMeta, type Snapshot } from "../features/workspace/storage";
+import { createWorkspaceSaver, readWorkspaceWithBaseline, restoreDraftFromUndo, sameDraftMeta, type Snapshot } from "../features/workspace/storage";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { getAuthSession, isHttpError } from "../lib/http";
@@ -234,6 +234,10 @@ export function Workspace() {
   const title = draft.title.trim() || book.title || script?.source.title || "未命名作品";
   const covered = useMemo(() => new Set(script?.scenes.flatMap(s => s.source_chapters)), [script?.scenes]);
   const reviews = useMemo(() => new Map(chapters?.filter(c => c.adaptation === null && !covered.has(c.index)).map(c => [c.index, c.review_note])), [chapters, covered]);
+  const reviewsRef = useRef(reviews);
+  useLayoutEffect(() => {
+    reviewsRef.current = reviews;
+  }, [reviews]);
   const unprocessed = useMemo(
     () => book.chapters.filter(c => !covered.has(c.index) && !reviews.has(c.index)).length,
     [book.chapters, covered, reviews],
@@ -291,8 +295,9 @@ export function Workspace() {
 
   useEffect(() => {
     let mounted = true;
-    readWorkspace().then(async stored => {
-      if (!mounted || !stored) return;
+    readWorkspaceWithBaseline().then(async loaded => {
+      if (!mounted || !loaded) return;
+      const { snapshot: stored, baseline } = loaded;
       let initialTextError = "";
       if (stored.rawEdit != null) {
         try {
@@ -312,6 +317,7 @@ export function Workspace() {
         }
       }
       if (!mounted) return;
+      if (baseline) saver.hydrate(baseline);
       workspaceEpochRef.current += 1;
       textErrorRef.current = initialTextError;
       dataRef.current = stored;
@@ -325,7 +331,7 @@ export function Workspace() {
     }).catch(() => { if (mounted) setSaved("failed"); })
       .finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
-  }, []);
+  }, [saver]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -544,7 +550,7 @@ export function Workspace() {
     setGraph(undefined);
     const reading = !document || view === "source";
     if (reading) setView("source");
-    edit("撤回助手改动", { document, original, rawEdit, reading, draft: before.draft ?? draft,
+    edit("撤回助手改动", { document, original, rawEdit, reading, draft: restoreDraftFromUndo(draft, before),
       scene: document?.scenes.find(s => s.id === scene)?.id ?? document?.scenes[0]?.id ?? null,
       conversation: conversation.map((t, i) => i === turn ? { ...t, state: "reverted" } : t),
     }, previousText);
@@ -554,7 +560,7 @@ export function Workspace() {
   const changeScript = useCallback((document: ScreenplayDocument) => {
     if (writing) { setError("助手正在写入剧本。请先停止任务再手动修改。"); return; }
     setPin(undefined);
-    if (reviews.size) {
+    if (reviewsRef.current.size) {
       const linked = new Set(document.scenes.flatMap(s => s.source_chapters));
       document = { ...document, source: { ...document.source, chapters: document.source.chapters.map(c => {
         if (c.adaptation !== null || !linked.has(c.index)) return c;
@@ -563,7 +569,7 @@ export function Workspace() {
       }) } };
     }
     edit(view === "graph" ? "编辑关系图谱" : "编辑场景", { document, rawEdit: null });
-  }, [writing, reviews, edit, view]);
+  }, [writing, edit, view]);
 
   const exportScript = useCallback(() => {
     const { snapshot, textError: currentTextError } = flushPendingText();
