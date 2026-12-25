@@ -75,6 +75,52 @@ export function filterChapters(chapters: SourceChapterInput[], corpus: string[],
   return chapters.filter((_, i) => corpus[i].includes(term));
 }
 
+export interface BookSearchStateInput {
+  searching: boolean;
+  workerAvailable: boolean;
+  workerFailed: boolean;
+  hasSimplifiedCorpus: boolean;
+  hasSimplifiedLines: boolean;
+  hasSimplifiedTerm: boolean;
+  hasSettledSimplifiedTerm: boolean;
+}
+
+export interface BookSearchState {
+  workerFallbackActive: boolean;
+  useSyncCorpusFallback: boolean;
+  useSyncLinesFallback: boolean;
+  corpusReady: boolean;
+  linesReady: boolean;
+  searchPending: boolean;
+  queryNormalizationPending: boolean;
+}
+
+export function resolveBookSearchState(input: BookSearchStateInput): BookSearchState {
+  const workerFallbackActive = !input.workerAvailable || input.workerFailed;
+  const corpusReady = input.hasSimplifiedCorpus && input.hasSettledSimplifiedTerm;
+  const linesReady = input.hasSimplifiedLines && input.hasSettledSimplifiedTerm;
+  const useSyncCorpusFallback = input.searching && workerFallbackActive && !corpusReady;
+  const useSyncLinesFallback = input.searching && workerFallbackActive && !linesReady;
+  const searchPending =
+    input.searching &&
+    !workerFallbackActive &&
+    !(input.hasSimplifiedCorpus && input.hasSimplifiedLines && input.hasSettledSimplifiedTerm);
+  const queryNormalizationPending =
+    input.searching &&
+    (input.hasSimplifiedCorpus || input.hasSimplifiedLines) &&
+    !input.hasSimplifiedTerm;
+
+  return {
+    workerFallbackActive,
+    useSyncCorpusFallback,
+    useSyncLinesFallback,
+    corpusReady,
+    linesReady,
+    searchPending,
+    queryNormalizationPending,
+  };
+}
+
 export function isWhitespaceCode(code: number): boolean {
   return (
     code === 0x20 ||

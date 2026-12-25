@@ -8,11 +8,14 @@ import { recordChange } from "../src/features/workspace/revisions";
 import {
   createWorkspaceSaver,
   readWorkspace,
+  readWorkspaceWithBaseline,
+  restoreDraftFromUndo,
   sameDraftMeta,
   saveWorkspace,
   toDraftMeta,
   type SaveStatus,
   type Snapshot,
+  type UndoSnapshot,
   type WorkspaceStorageBackend,
 } from "../src/features/workspace/storage";
 import { screenplayToToml, tomlToScreenplay } from "../src/lib/formats";
@@ -84,6 +87,7 @@ function createMemoryBackend(
 ) {
   const store = new Map<string, unknown>(Object.entries(initialEntries));
   const writes: Array<[string, unknown][]> = [];
+  const deletes: string[] = [];
   const backend: WorkspaceStorageBackend = {
     async getMany(keys) {
       return keys.map(key => store.get(key));
@@ -94,11 +98,15 @@ function createMemoryBackend(
         store.set(key, value);
       }
     },
+    async del(key) {
+      deletes.push(key);
+      store.delete(key);
+    },
     getLocalStorageItem(key) {
       return localStorageMap[key] ?? null;
     },
   };
-  return { store, writes, backend };
+  return { store, writes, deletes, backend };
 }
 
 describe("Workspace split rawText storage", () => {
@@ -293,6 +301,322 @@ describe("Workspace split rawText storage", () => {
     assert.equal(writes.length, 2);
     assert.ok(writes[0].some(([k]) => k === "rawText"));
     assert.deepEqual(writes[1].map(([k]) => k), ["draftMeta"]);
+  });
+
+  it("hydrates saver on clean split-key load with 0 writes and 0 deletes, and writes only changed keys on follow-up edits", async () => {
+    const novel = "第一章 雾港\n" + "雾气在码头蔓延，林舟缓步走近灯塔。".repeat(2000);
+    const { store, writes, deletes, backend } = createMemoryBackend();
+    const snap0 = makeSnapshot(novel);
+    await saveWorkspace(snap0, null, backend);
+    writes.length = 0;
+    deletes.length = 0;
+
+    const loaded = await readWorkspaceWithBaseline(backend);
+    assert.ok(loaded);
+    assert.strictEqual(loaded.baseline, loaded.snapshot);
+
+    const statuses: SaveStatus[] = [];
+    const saver = createWorkspaceSaver({
+      write: (next, previous) => saveWorkspace(next, previous, backend),
+      onStatus: (status) => statuses.push(status),
+      idleDelayMs: 10,
+    });
+
+    // Mount path: hydrate baseline, then autosave effect schedules loaded snapshot
+    if (loaded.baseline) saver.hydrate(loaded.baseline);
+    assert.equal(saver.hasSaved(), true);
+    saver.schedule(loaded.snapshot, { streaming: false });
+    await saver.flush();
+
+    assert.equal(writes.length, 0, "clean split-key load must perform 0 setMany calls");
+    assert.equal(deletes.length, 0, "clean split-key load must perform 0 del calls");
+    assert.deepEqual(statuses, ["saved"]);
+
+    // Subsequent metadata edit writes only changed keys
+    const edited: Snapshot = {
+      ...loaded.snapshot,
+      draft: { ...loaded.snapshot.draft, title: "雾港回声·新标题" },
+    };
+    saver.schedule(edited, { streaming: false });
+    await saver.flush();
+    saver.dispose();
+
+    assert.equal(writes.length, 1);
+    assert.equal(deletes.length, 0);
+    assert.deepEqual(writes[0].map(([k]) => k), ["draftMeta"]);
+    assert.equal((store.get("draftMeta") as { title: string }).title, "雾港回声·新标题");
+    assert.deepEqual(statuses, ["saved", "idle", "saved"]);
+  });
+
+  it("persists legacy draft migration, localStorage v5 migration, and split-key running turn recovery on mount", async () => {
+    const doc = makeSampleDocument("迁移测试");
+    const novel = "第一章\n" + "正文内容。".repeat(500);
+    const fullDraft = draftFromScript(doc, novel);
+
+    // 1. Legacy IndexedDB "draft" record -> baseline is null -> full split-key write + del("draft")
+    const legacy = createMemoryBackend({
+      draft: fullDraft,
+      document: doc,
+      original: doc,
+      rawEdit: null,
+      chapter: 1,
+      scene: "scene_001",
+      reading: false,
+      conversation: [],
+      undo: null,
+      revisions: [],
+    });
+    const loadedLegacy = await readWorkspaceWithBaseline(legacy.backend);
+    assert.ok(loadedLegacy);
+    assert.equal(loadedLegacy.baseline, null);
+    const legacySaver = createWorkspaceSaver({
+      write: (next, previous) => saveWorkspace(next, previous, legacy.backend),
+      idleDelayMs: 10,
+    });
+    legacySaver.schedule(loadedLegacy.snapshot);
+    await legacySaver.flush();
+    legacySaver.dispose();
+
+    assert.equal(legacy.writes.length, 1);
+    assert.deepEqual(legacy.deletes, ["draft"]);
+    assert.equal(legacy.store.has("draft"), false);
+    assert.equal(legacy.store.get("rawText"), novel);
+
+    // 2. localStorage v5 record -> baseline is null -> persists into IndexedDB
+    const tomlText = screenplayToToml(doc);
+    const v5 = createMemoryBackend(
+      {},
+      {
+        "scriptforge:workspace:v5": JSON.stringify({
+          draft: fullDraft,
+          tomlText,
+          originalToml: tomlText,
+        }),
+      },
+    );
+    const loadedV5 = await readWorkspaceWithBaseline(v5.backend);
+    assert.ok(loadedV5);
+    assert.equal(loadedV5.baseline, null);
+    const v5Saver = createWorkspaceSaver({
+      write: (next, previous) => saveWorkspace(next, previous, v5.backend),
+      idleDelayMs: 10,
+    });
+    v5Saver.schedule(loadedV5.snapshot);
+    await v5Saver.flush();
+    v5Saver.dispose();
+
+    assert.equal(v5.writes.length, 1);
+    assert.equal(v5.store.get("rawText"), novel);
+    assert.deepEqual(v5.store.get("draftMeta"), toDraftMeta(fullDraft));
+
+    // 3. Split-key workspace with interrupted "running" turn -> writes ONLY conversation, 0 del calls
+    const runningSplit = createMemoryBackend({
+      draftMeta: toDraftMeta(fullDraft),
+      rawText: novel,
+      document: doc,
+      original: doc,
+      rawEdit: null,
+      chapter: 1,
+      scene: "scene_001",
+      reading: false,
+      conversation: [
+        {
+          request: "继续改编",
+          scope: "整本",
+          mode: "adapt",
+          reply: "",
+          actions: [{ desc: "读取章节", ok: true }],
+          state: "running",
+          sceneIds: [],
+        },
+      ],
+      undo: null,
+      revisions: [],
+    });
+    const loadedRunning = await readWorkspaceWithBaseline(runningSplit.backend);
+    assert.ok(loadedRunning);
+    assert.ok(loadedRunning.baseline !== null);
+    assert.notStrictEqual(loadedRunning.baseline, loadedRunning.snapshot);
+    assert.equal(loadedRunning.snapshot.conversation[0].state, "stopped");
+
+    const runningSaver = createWorkspaceSaver({
+      write: (next, previous) => saveWorkspace(next, previous, runningSplit.backend),
+      idleDelayMs: 10,
+    });
+    runningSaver.hydrate(loadedRunning.baseline);
+    runningSaver.schedule(loadedRunning.snapshot);
+    await runningSaver.flush();
+    runningSaver.dispose();
+
+    assert.equal(runningSplit.writes.length, 1);
+    assert.deepEqual(runningSplit.writes[0].map(([k]) => k), ["conversation"]);
+    assert.equal(runningSplit.deletes.length, 0);
+  });
+
+  it("persists clearing back to initial after hydration because hasSaved() is true", async () => {
+    const novel = "第一章\n需要被清空的作品正文。";
+    const { store, writes, backend } = createMemoryBackend();
+    const snap0 = makeSnapshot(novel);
+    await saveWorkspace(snap0, null, backend);
+    writes.length = 0;
+
+    const loaded = await readWorkspaceWithBaseline(backend);
+    assert.ok(loaded?.baseline);
+
+    const initial: Snapshot = {
+      draft: blankWorkspaceFormValues,
+      document: null,
+      original: null,
+      rawEdit: null,
+      chapter: 1,
+      scene: null,
+      reading: false,
+      conversation: [],
+      revisions: [],
+      undo: null,
+    };
+
+    const saver = createWorkspaceSaver({
+      write: (next, previous) => saveWorkspace(next, previous, backend),
+      idleDelayMs: 10,
+    });
+    saver.hydrate(loaded.baseline);
+    assert.equal(saver.hasSaved(), true);
+
+    // Simulates workspace autosave guard: if (!ready || (data === initial && !saver.hasSaved())) return;
+    const shouldSchedule = !(initial === initial && !saver.hasSaved());
+    assert.equal(shouldSchedule, true);
+    saver.schedule(initial);
+    await saver.flush();
+    saver.dispose();
+
+    assert.equal(writes.length, 1);
+    assert.equal(store.get("rawText"), "");
+    assert.equal(store.get("document"), null);
+    assert.deepEqual(store.get("draftMeta"), toDraftMeta(blankWorkspaceFormValues));
+  });
+
+  it("stores undo.draftMeta without rawText on metadata-only edits, restores metadata cleanly, and normalizes legacy undo.draft", async () => {
+    const bigNovel = "第一章 雾港\n" + "雾气在码头蔓延，林舟缓步走近灯塔。".repeat(2000);
+    const docBefore = makeSampleDocument("雾港回声");
+    const docAfter = makeSampleDocument("雾港回声·导演剪辑版");
+    const snapBefore = makeSnapshot(bigNovel, docBefore);
+    const { store, writes, backend } = createMemoryBackend();
+    await saveWorkspace(snapBefore, null, backend);
+    writes.length = 0;
+
+    // Metadata-only agent edit stores undo.draftMeta without rawText
+    const undoMeta: UndoSnapshot = {
+      document: snapBefore.document,
+      original: snapBefore.original,
+      rawEdit: snapBefore.rawEdit,
+      draftMeta: toDraftMeta(snapBefore.draft),
+      turn: 0,
+    };
+    const snapAfterMeta: Snapshot = {
+      ...snapBefore,
+      draft: draftFromScript(docAfter, bigNovel),
+      document: docAfter,
+      rawEdit: null,
+      undo: undoMeta,
+    };
+    await saveWorkspace(snapAfterMeta, snapBefore, backend);
+
+    assert.equal(writes.length, 1);
+    const persistedUndo = store.get("undo") as UndoSnapshot;
+    assert.deepEqual(persistedUndo.draftMeta, toDraftMeta(snapBefore.draft));
+    assert.equal("rawText" in persistedUndo, false);
+    assert.equal("draft" in persistedUndo, false);
+
+    // Restoring metadata-only undo restores prior metadata while keeping current rawText
+    const restoredMetaDraft = restoreDraftFromUndo(snapAfterMeta.draft, persistedUndo);
+    assert.equal(restoredMetaDraft.title, "雾港回声");
+    assert.equal(restoredMetaDraft.rawText, bigNovel);
+
+    // Undo without draftMeta or rawText keeps draft object reference unchanged
+    const undoNoDraft: UndoSnapshot = {
+      document: snapBefore.document,
+      original: snapBefore.original,
+      rawEdit: snapBefore.rawEdit,
+      turn: 1,
+    };
+    assert.strictEqual(restoreDraftFromUndo(snapAfterMeta.draft, undoNoDraft), snapAfterMeta.draft);
+
+    // Source replacement undo restores rawText while keeping metadata
+    const undoRaw: UndoSnapshot = {
+      document: snapBefore.document,
+      original: snapBefore.original,
+      rawEdit: snapBefore.rawEdit,
+      rawText: bigNovel,
+      turn: 2,
+    };
+    const editedSourceDraft = { ...snapAfterMeta.draft, rawText: "第一章 雾港\n改写后的正文。" };
+    const restoredRawDraft = restoreDraftFromUndo(editedSourceDraft, undoRaw);
+    assert.equal(restoredRawDraft.rawText, bigNovel);
+    assert.equal(restoredRawDraft.title, "雾港回声·导演剪辑版");
+
+    // Legacy persisted undo.draft (same rawText) normalizes to draftMeta without rawText
+    const legacyMetaUndoBackend = createMemoryBackend({
+      draftMeta: toDraftMeta(snapAfterMeta.draft),
+      rawText: bigNovel,
+      document: docAfter,
+      original: docBefore,
+      rawEdit: null,
+      chapter: 1,
+      scene: "scene_001",
+      reading: false,
+      conversation: [],
+      revisions: [],
+      undo: {
+        document: docBefore,
+        original: docBefore,
+        rawEdit: null,
+        draft: snapBefore.draft,
+        turn: 0,
+      },
+    });
+    const normalizedMetaRead = await readWorkspace(legacyMetaUndoBackend.backend);
+    assert.ok(normalizedMetaRead?.undo);
+    assert.deepEqual(normalizedMetaRead.undo.draftMeta, toDraftMeta(snapBefore.draft));
+    assert.equal(normalizedMetaRead.undo.rawText, undefined);
+    assert.equal("draft" in normalizedMetaRead.undo, false);
+    assert.deepEqual(restoreDraftFromUndo(normalizedMetaRead.draft, normalizedMetaRead.undo), snapBefore.draft);
+
+    // Legacy persisted undo.draft (different rawText) preserves rawText for source-replacement undo
+    const oldNovel = "第一章 雾港\n旧版本原文。";
+    const legacyRawUndoBackend = createMemoryBackend({
+      draftMeta: toDraftMeta(snapAfterMeta.draft),
+      rawText: bigNovel,
+      document: docAfter,
+      original: docBefore,
+      rawEdit: null,
+      chapter: 1,
+      scene: "scene_001",
+      reading: false,
+      conversation: [],
+      revisions: [],
+      undo: {
+        document: docBefore,
+        original: docBefore,
+        rawEdit: null,
+        draft: { ...snapBefore.draft, rawText: oldNovel },
+        turn: 0,
+      },
+    });
+    const normalizedRawRead = await readWorkspace(legacyRawUndoBackend.backend);
+    assert.ok(normalizedRawRead?.undo);
+    assert.deepEqual(normalizedRawRead.undo.draftMeta, toDraftMeta(snapBefore.draft));
+    assert.equal(normalizedRawRead.undo.rawText, oldNovel);
+    assert.equal("draft" in normalizedRawRead.undo, false);
+    const restoredLegacyRaw = restoreDraftFromUndo(normalizedRawRead.draft, normalizedRawRead.undo);
+    assert.equal(restoredLegacyRaw.title, "雾港回声");
+    assert.equal(restoredLegacyRaw.rawText, oldNovel);
+
+    // Verify agent.ts source assigns undo.draftMeta and undo.rawText without undo.draft
+    const agentSource = fs.readFileSync(path.join(repoRoot, "src/features/workspace/agent.ts"), "utf8");
+    assert.doesNotMatch(agentSource, /\bundo\.draft\b/);
+    assert.match(agentSource, /\bundo\.draftMeta = toDraftMeta\(data\.draft\)/);
+    assert.match(agentSource, /\bundo\.rawText = data\.draft\.rawText\b/);
   });
 });
 

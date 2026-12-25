@@ -17,7 +17,8 @@ import {
 import type { ScreenplayDocument, ScreenplayEntity } from "../types/screenplay";
 
 interface EntityPreviewProps {
-  screenplay: ScreenplayDocument;
+  screenplay?: ScreenplayDocument;
+  getScreenplay?: () => ScreenplayDocument;
   entityId: string;
   entityIndex?: EntityPreviewIndex;
   onInspectEntity?: (entityId: string) => void;
@@ -25,7 +26,8 @@ interface EntityPreviewProps {
 }
 
 interface EntityPreviewBodyProps {
-  screenplay: ScreenplayDocument;
+  screenplay?: ScreenplayDocument;
+  getScreenplay?: () => ScreenplayDocument;
   entity: ScreenplayEntity;
   style: TypeVisualStyle;
   entityIndex?: EntityPreviewIndex;
@@ -45,16 +47,18 @@ function getIndexedEntityLabel(
   return getEntityLabel(entities, entityId);
 }
 
-function EntityPreviewBody({
+export function EntityPreviewBody({
   screenplay,
+  getScreenplay,
   entity,
   style,
   entityIndex,
   onInspectEntity,
 }: EntityPreviewBodyProps) {
+  const resolvedScreenplay = getScreenplay ? getScreenplay() : screenplay;
   const props = Object.entries(entity.properties ?? {}).slice(0, 4);
-  const relations = getEntityRelations(screenplay, entity.id).slice(0, 3);
-  const scenes = getEntityAppearingScenes(screenplay, entity.id);
+  const relations = resolvedScreenplay ? getEntityRelations(resolvedScreenplay, entity.id).slice(0, 3) : [];
+  const scenes = resolvedScreenplay ? getEntityAppearingScenes(resolvedScreenplay, entity.id) : [];
 
   return (
     <div className="space-y-3">
@@ -93,7 +97,7 @@ function EntityPreviewBody({
           {relations.map((rel) => {
             const outgoing = rel.from === entity.id;
             const other = getIndexedEntityLabel(
-              screenplay.entities,
+              resolvedScreenplay?.entities ?? [],
               outgoing ? rel.to : rel.from,
               entityIndex,
             );
@@ -130,14 +134,16 @@ function EntityPreviewBody({
 
 export function EntityPreview({
   screenplay,
+  getScreenplay,
   entityId,
   entityIndex,
   onInspectEntity,
   className = "",
 }: EntityPreviewProps) {
+  const fallbackScreenplay = entityIndex ? undefined : (screenplay ?? getScreenplay?.());
   const entity = entityIndex
     ? entityIndex.entitiesById.get(entityId)
-    : screenplay.entities.find((item) => item.id === entityId);
+    : fallbackScreenplay?.entities.find((item) => item.id === entityId);
   if (!entity) {
     return (
       <span className={`font-mono text-xs text-foreground-muted ${className}`}>
@@ -148,7 +154,10 @@ export function EntityPreview({
 
   const style = entityIndex
     ? getIndexedEntityTypeStyle(entity.type, entityIndex)
-    : getEntityTypeStyle(entity.type, screenplay.entities.map((item) => item.type));
+    : getEntityTypeStyle(
+        entity.type,
+        fallbackScreenplay ? fallbackScreenplay.entities.map((item) => item.type) : [],
+      );
 
   return (
     <PreviewCard>
@@ -172,6 +181,7 @@ export function EntityPreview({
         <EntityPreviewBody
           entity={entity}
           entityIndex={entityIndex}
+          getScreenplay={getScreenplay}
           onInspectEntity={onInspectEntity}
           screenplay={screenplay}
           style={style}

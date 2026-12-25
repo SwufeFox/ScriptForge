@@ -2,13 +2,14 @@
 
 import {
   useEffect,
+  useRef,
   useState,
-  type ComponentPropsWithoutRef,
   type ComponentPropsWithRef,
   type ComponentType,
   type ReactNode,
 } from "react";
 import { Button, type ButtonProps } from "@appica/ui-react/button";
+import { DialogBody } from "@appica/ui-react/dialog";
 
 export type VisibleLabelInput = string | ReadonlyArray<string | null | undefined>;
 
@@ -384,5 +385,93 @@ export function ScrollRegion<TLabel extends string = string>(props: ScrollRegion
       className={className ? `sf-scroll-region ${className}` : "sf-scroll-region"}
       {...rest}
     />
+  );
+}
+
+const DialogBodyWithRef = DialogBody as ComponentType<ComponentPropsWithRef<"div">>;
+
+export interface ScrollableDialogBodyProps extends ComponentPropsWithRef<"div"> {
+  /** Optional accessible name exposed when the dialog body becomes keyboard-scrollable. */
+  label?: string;
+}
+
+/**
+ * Shared scrollable dialog body primitive built on `@appica/ui-react/dialog`'s
+ * `DialogBody`. Constrains flex height (`min-h-0 flex-1`), enables contained
+ * vertical scrolling (`overflow-y-auto overscroll-contain`), and exposes
+ * keyboard focus (`tabIndex={0}` + `.sf-scroll-region` focus ring) whenever
+ * content overflows vertically (WCAG 2.2 SC 1.4.10 & SC 1.4.4).
+ */
+export function ScrollableDialogBody({
+  className,
+  children,
+  label,
+  role,
+  tabIndex,
+  ref: forwardedRef,
+  "aria-label": ariaLabel,
+  ...rest
+}: ScrollableDialogBodyProps) {
+  const internalRef = useRef<HTMLDivElement | null>(null);
+  const [overflowing, setOverflowing] = useState(false);
+
+  const setRefs = (node: HTMLDivElement | null) => {
+    internalRef.current = node;
+    if (typeof forwardedRef === "function") {
+      forwardedRef(node);
+    } else if (forwardedRef) {
+      forwardedRef.current = node;
+    }
+  };
+
+  useEffect(() => {
+    const el = internalRef.current;
+    if (!el) return;
+
+    const updateOverflow = () => {
+      const next = el.scrollHeight > el.clientHeight + 1;
+      setOverflowing((prev) => (prev === next ? prev : next));
+    };
+
+    updateOverflow();
+
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
+    resizeObserver?.observe(el);
+
+    const mutationObserver =
+      typeof MutationObserver !== "undefined" ? new MutationObserver(updateOverflow) : null;
+    mutationObserver?.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+
+    window.addEventListener("resize", updateOverflow);
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", updateOverflow);
+    };
+  }, [children]);
+
+  const resolvedTabIndex = tabIndex ?? (overflowing ? 0 : undefined);
+  const resolvedLabel = label ?? ariaLabel;
+  const resolvedRole =
+    role ?? (resolvedTabIndex !== undefined && resolvedLabel ? "region" : undefined);
+  const baseClass = "sf-scroll-region min-h-0 flex-1 overflow-y-auto overscroll-contain";
+
+  return (
+    <DialogBodyWithRef
+      ref={setRefs}
+      role={resolvedRole}
+      tabIndex={resolvedTabIndex}
+      aria-label={resolvedLabel}
+      className={className ? `${baseClass} ${className}` : baseClass}
+      {...rest}
+    >
+      {children}
+    </DialogBodyWithRef>
   );
 }

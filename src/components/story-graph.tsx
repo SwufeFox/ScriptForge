@@ -124,8 +124,7 @@ interface ListActionsHandle {
 interface GraphEdgeProps {
   rel: ScreenplayRelation;
   offset: number;
-  fromPos: NodePos;
-  toPos: NodePos;
+  positionStore: NodePositionStore;
   fromLabel: string;
   toLabel: string;
   isSelected: boolean;
@@ -142,11 +141,10 @@ interface GraphEdgeProps {
   onEdgeKeyDown: (relId: string, itemId: string, event: ReactKeyboardEvent<SVGGElement>) => void;
 }
 
-const GraphEdge = memo(function GraphEdge({
+export const GraphEdge = memo(function GraphEdge({
   rel,
   offset,
-  fromPos,
-  toPos,
+  positionStore,
   fromLabel,
   toLabel,
   isSelected,
@@ -162,6 +160,27 @@ const GraphEdge = memo(function GraphEdge({
   onEdgeFocus,
   onEdgeKeyDown,
 }: GraphEdgeProps) {
+  const subscribeFrom = useCallback(
+    (listener: () => void) => positionStore.subscribeEntity(rel.from, listener),
+    [positionStore, rel.from],
+  );
+  const getFromSnapshot = useCallback(
+    () => positionStore.getPosition(rel.from),
+    [positionStore, rel.from],
+  );
+  const subscribeTo = useCallback(
+    (listener: () => void) => positionStore.subscribeEntity(rel.to, listener),
+    [positionStore, rel.to],
+  );
+  const getToSnapshot = useCallback(
+    () => positionStore.getPosition(rel.to),
+    [positionStore, rel.to],
+  );
+  const fromPos = useSyncExternalStore(subscribeFrom, getFromSnapshot, getFromSnapshot);
+  const toPos = useSyncExternalStore(subscribeTo, getToSnapshot, getToSnapshot);
+
+  if (!fromPos || !toPos) return null;
+
   const mx = (fromPos.x + toPos.x) / 2;
   const my = (fromPos.y + toPos.y) / 2;
   const dx = toPos.x - fromPos.x;
@@ -232,11 +251,10 @@ const GraphEdge = memo(function GraphEdge({
           emphasized
             ? "var(--color-primary)"
             : isDimmed
-              ? "var(--color-border)"
-              : "var(--color-border-strong)"
+              ? "var(--graph-edge-dimmed)"
+              : "var(--graph-edge)"
         }
-        strokeDasharray={isLive ? "5 4" : undefined}
-        strokeOpacity={isDimmed ? 0.65 : 1}
+        strokeDasharray={isLive ? "5 4" : isDimmed ? "4 3" : undefined}
         className={isLive ? "live-link" : undefined}
         strokeWidth={emphasized ? 2 : isDimmed ? 1.25 : 1.35}
       />
@@ -278,8 +296,8 @@ const GraphEdge = memo(function GraphEdge({
             emphasized
               ? "var(--color-primary)"
               : isDimmed
-                ? "var(--color-border-muted)"
-                : "var(--color-border)"
+                ? "var(--graph-edge-dimmed)"
+                : "var(--graph-edge)"
           }
           strokeWidth={1}
           width={labelWidth}
@@ -305,7 +323,7 @@ const GraphEdge = memo(function GraphEdge({
 
 interface GraphNodeProps {
   entity: ScreenplayEntity;
-  pos: NodePos;
+  positionStore: NodePositionStore;
   style: TypeVisualStyle;
   degree: number;
   descId: string;
@@ -329,9 +347,9 @@ interface GraphNodeProps {
   onNodePointerLeave: (id: string) => void;
 }
 
-const GraphNode = memo(function GraphNode({
+export const GraphNode = memo(function GraphNode({
   entity,
-  pos,
+  positionStore,
   style,
   degree,
   descId,
@@ -349,6 +367,18 @@ const GraphNode = memo(function GraphNode({
   onNodePointerEnter,
   onNodePointerLeave,
 }: GraphNodeProps) {
+  const subscribe = useCallback(
+    (listener: () => void) => positionStore.subscribeEntity(entity.id, listener),
+    [entity.id, positionStore],
+  );
+  const getSnapshot = useCallback(
+    () => positionStore.getPosition(entity.id),
+    [entity.id, positionStore],
+  );
+  const pos = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  if (!pos) return null;
+
   const radius = Math.min(28, 17 + degree * 2);
   const hitRadius = Math.max(radius, minNodeHitRadius);
   const nodeItemId = `node:${entity.id}`;
@@ -414,11 +444,17 @@ const GraphNode = memo(function GraphNode({
       <circle
         fill="var(--color-background)"
         r={radius}
-        stroke={isSelected ? "var(--color-primary)" : style.cssColor}
-        strokeOpacity={dimmed ? 0.4 : 1}
+        stroke={
+          isSelected
+            ? "var(--color-primary)"
+            : dimmed
+              ? "var(--graph-edge-dimmed)"
+              : style.cssColor
+        }
+        strokeDasharray={dimmed && !isSelected ? "3 2" : undefined}
         strokeWidth={isSelected ? 2.5 : 2}
       />
-      <circle fill={style.cssColor} fillOpacity={dimmed ? 0.5 : 1} r={5} />
+      <circle fill={style.cssColor} r={5} />
 
       <text
         dominantBaseline="hanging"
@@ -480,7 +516,7 @@ function getSvgMeetMetrics(rect: DOMRect) {
   return { scale, offsetX, offsetY };
 }
 
-const StoryGraphCanvas = memo(function StoryGraphCanvas({
+export const StoryGraphCanvas = memo(function StoryGraphCanvas({
   totalEntityCount,
   filteredEntities,
   visibleRelations,
@@ -522,15 +558,13 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     | null
   >(null);
   const suppressNextClickIdRef = useRef<string | null>(null);
-  const suppressClickTimerRef = useRef<number | null>(null);
+  const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const svgRectRef = useRef<DOMRect | null>(null);
+  const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const moveRafRef = useRef<number | null>(null);
 
-  const positions = useSyncExternalStore(
-    positionStore.subscribe,
-    positionStore.getPositions,
-    positionStore.getPositions,
-  );
   const positionedIds = useSyncExternalStore(
-    positionStore.subscribe,
+    positionStore.subscribePositionedIds,
     positionStore.getPositionedIds,
     positionStore.getPositionedIds,
   );
@@ -564,9 +598,17 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
 
   useEffect(() => () => {
     if (suppressClickTimerRef.current !== null) {
-      window.clearTimeout(suppressClickTimerRef.current);
+      globalThis.clearTimeout(suppressClickTimerRef.current);
       suppressClickTimerRef.current = null;
     }
+    if (moveRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(moveRafRef.current);
+      }
+      moveRafRef.current = null;
+    }
+    pendingPointerRef.current = null;
+    dragRef.current = null;
   }, []);
 
   const resetView = useCallback(() => {
@@ -688,11 +730,29 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   const handleKeyDownRef = useRef(graphRoving.handleKeyDown);
   handleKeyDownRef.current = graphRoving.handleKeyDown;
 
+  const refreshSvgRect = useCallback((): DOMRect | null => {
+    const svg = svgRef.current;
+    if (!svg) {
+      svgRectRef.current = null;
+      return null;
+    }
+    const rect = svg.getBoundingClientRect();
+    svgRectRef.current = rect.width > 0 && rect.height > 0 ? rect : null;
+    return rect;
+  }, [svgRef]);
+
+  const getCachedSvgRect = useCallback((): DOMRect | null => {
+    const cached = svgRectRef.current;
+    if (cached && cached.width > 0 && cached.height > 0) {
+      return cached;
+    }
+    return refreshSvgRect();
+  }, [refreshSvgRect]);
+
   const toSvgPoint = useCallback(
     (clientX: number, clientY: number): NodePos => {
-      const svg = svgRef.current;
-      if (!svg) return { x: 0, y: 0 };
-      const rect = svg.getBoundingClientRect();
+      const rect = getCachedSvgRect();
+      if (!rect) return { x: 0, y: 0 };
       const { scale, offsetX, offsetY } = getSvgMeetMetrics(rect);
       const viewX = (clientX - rect.left - offsetX) / scale;
       const viewY = (clientY - rect.top - offsetY) / scale;
@@ -701,8 +761,48 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
         y: (viewY - panRef.current.y) / zoomRef.current,
       };
     },
-    [svgRef],
+    [getCachedSvgRect],
   );
+
+  const cancelPendingMoveFrame = useCallback(() => {
+    if (moveRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(moveRafRef.current);
+      }
+      moveRafRef.current = null;
+    }
+  }, []);
+
+  const flushPendingPointerMove = useCallback(() => {
+    moveRafRef.current = null;
+    const pending = pendingPointerRef.current;
+    pendingPointerRef.current = null;
+    const drag = dragRef.current;
+    if (!pending || !drag) return;
+    if (drag.kind === "node") {
+      if (!drag.moved) return;
+      const pt = toSvgPoint(pending.clientX, pending.clientY);
+      positionStore.updatePosition(drag.id, pt);
+    } else {
+      const rect = getCachedSvgRect();
+      if (!rect) return;
+      const { scale } = getSvgMeetMetrics(rect);
+      const dx = (pending.clientX - drag.startX) / scale;
+      const dy = (pending.clientY - drag.startY) / scale;
+      setPan({ x: drag.originX + dx, y: drag.originY + dy });
+    }
+  }, [getCachedSvgRect, positionStore, toSvgPoint]);
+
+  const schedulePointerMoveFlush = useCallback(() => {
+    if (typeof requestAnimationFrame !== "function") {
+      flushPendingPointerMove();
+      return;
+    }
+    if (moveRafRef.current !== null) return;
+    moveRafRef.current = requestAnimationFrame(() => {
+      flushPendingPointerMove();
+    });
+  }, [flushPendingPointerMove]);
 
   const handlePointerMove = useCallback(
     (event: ReactPointerEvent<SVGSVGElement>) => {
@@ -719,32 +819,26 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
             // ignore capture failures on synthetic/detached pointers
           }
         }
-        const pt = toSvgPoint(event.clientX, event.clientY);
-        positionStore.updatePosition(drag.id, pt);
-      } else {
-        const svg = svgRef.current;
-        if (!svg) return;
-        const rect = svg.getBoundingClientRect();
-        const { scale } = getSvgMeetMetrics(rect);
-        const dx = (event.clientX - drag.startX) / scale;
-        const dy = (event.clientY - drag.startY) / scale;
-        setPan({ x: drag.originX + dx, y: drag.originY + dy });
       }
+      pendingPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+      schedulePointerMoveFlush();
     },
-    [positionStore, svgRef, toSvgPoint],
+    [schedulePointerMoveFlush, svgRef],
   );
 
   const handlePointerUp = useCallback(
     (event?: ReactPointerEvent<SVGSVGElement>) => {
+      cancelPendingMoveFrame();
+      flushPendingPointerMove();
       const drag = dragRef.current;
       dragRef.current = null;
       if (!drag) return;
       if (drag.kind === "node" && drag.moved) {
         suppressNextClickIdRef.current = drag.id;
         if (suppressClickTimerRef.current !== null) {
-          window.clearTimeout(suppressClickTimerRef.current);
+          globalThis.clearTimeout(suppressClickTimerRef.current);
         }
-        suppressClickTimerRef.current = window.setTimeout(() => {
+        suppressClickTimerRef.current = globalThis.setTimeout(() => {
           suppressClickTimerRef.current = null;
           suppressNextClickIdRef.current = null;
         }, 0);
@@ -758,7 +852,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
         // ignore pointer capture release errors
       }
     },
-    [svgRef],
+    [cancelPendingMoveFrame, flushPendingPointerMove, svgRef],
   );
 
   const handleCanvasNodeClick = useCallback(
@@ -776,18 +870,24 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
     setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
   }, []);
 
-  const handleNodePointerDown = useCallback((id: string, event: ReactPointerEvent<SVGGElement>) => {
-    event.stopPropagation();
-    suppressNextClickIdRef.current = null;
-    dragRef.current = {
-      kind: "node",
-      id,
-      startX: event.clientX,
-      startY: event.clientY,
-      moved: false,
-      pointerId: event.pointerId,
-    };
-  }, []);
+  const handleNodePointerDown = useCallback(
+    (id: string, event: ReactPointerEvent<SVGGElement>) => {
+      event.stopPropagation();
+      suppressNextClickIdRef.current = null;
+      cancelPendingMoveFrame();
+      pendingPointerRef.current = null;
+      refreshSvgRect();
+      dragRef.current = {
+        kind: "node",
+        id,
+        startX: event.clientX,
+        startY: event.clientY,
+        moved: false,
+        pointerId: event.pointerId,
+      };
+    },
+    [cancelPendingMoveFrame, refreshSvgRect],
+  );
 
   const handleNodePointerEnter = useCallback((id: string) => {
     setHoveredEntityId(id);
@@ -857,21 +957,37 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
   const hasGraphCanvas = filteredEntities.length > 0;
 
   useEffect(() => {
-    if (!hasGraphCanvas) return;
+    if (!hasGraphCanvas) {
+      svgRectRef.current = null;
+      return;
+    }
     const svg = svgRef.current;
-    if (!svg) return;
+    if (!svg) {
+      svgRectRef.current = null;
+      return;
+    }
     const updateScale = () => {
       const rect = svg.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
+        svgRectRef.current = rect;
         const next = Math.min(rect.width / CANVAS_W, rect.height / CANVAS_H);
         setSvgScale((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+      } else {
+        svgRectRef.current = null;
       }
     };
     updateScale();
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        svgRectRef.current = null;
+      };
+    }
     const observer = new ResizeObserver(updateScale);
     observer.observe(svg);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      svgRectRef.current = null;
+    };
   }, [hasGraphCanvas, svgRef]);
 
   const effectiveScale = Math.max(0.05, svgScale * zoom);
@@ -898,7 +1014,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
           </p>
           <div className="sr-only">
             {filteredEntities.map((entity, index) => {
-              if (!positions[entity.id]) return null;
+              if (!positionedIds.has(entity.id)) return null;
               const degree = degreeMap.get(entity.id) ?? 0;
               const isConnectSource = connectFromId === entity.id;
               const nodeType = entity.type || "实体";
@@ -920,6 +1036,9 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
             className="h-full w-full cursor-grab touch-none select-none active:cursor-grabbing"
             onPointerDown={(event) => {
               if (event.target === event.currentTarget) {
+                cancelPendingMoveFrame();
+                pendingPointerRef.current = null;
+                refreshSvgRect();
                 dragRef.current = {
                   kind: "pan",
                   startX: event.clientX,
@@ -957,7 +1076,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
               >
                 <path
                   d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
-                  fill="var(--color-border-emphasis)"
+                  fill="var(--graph-arrow)"
                 />
               </marker>
               <marker
@@ -970,8 +1089,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
               >
                 <path
                   d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
-                  fill="var(--color-border-strong)"
-                  fillOpacity={0.7}
+                  fill="var(--graph-edge-dimmed)"
                 />
               </marker>
               <marker
@@ -992,9 +1110,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
             <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
               {/* Edges */}
               {edgeCurves.map(({ rel, offset }) => {
-                const a = positions[rel.from];
-                const b = positions[rel.to];
-                if (!a || !b) return null;
+                if (!positionedIds.has(rel.from) || !positionedIds.has(rel.to)) return null;
                 const isSelected = selectedRelationId === rel.id;
                 const isConnected =
                   !focusId || rel.from === focusId || rel.to === focusId;
@@ -1012,7 +1128,6 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                   <GraphEdge
                     emphasized={emphasized}
                     fromLabel={fromLabel}
-                    fromPos={a}
                     isDimmed={isDimmed}
                     isItemFocused={isItemFocused}
                     isLive={isLive}
@@ -1025,18 +1140,17 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                     onEdgeClick={onEdgeClick}
                     onEdgeFocus={handleItemFocus}
                     onEdgeKeyDown={handleEdgeKeyDown}
+                    positionStore={positionStore}
                     rel={rel}
                     tabIndex={graphRoving.getTabIndex(edgeItemId)}
                     toLabel={toLabel}
-                    toPos={b}
                   />
                 );
               })}
 
               {/* Nodes */}
               {filteredEntities.map((entity, index) => {
-                const pos = positions[entity.id];
-                if (!pos) return null;
+                if (!positionedIds.has(entity.id)) return null;
                 const style = getIndexedEntityTypeStyle(entity.type, entityIndex);
                 const degree = degreeMap.get(entity.id) ?? 0;
                 const isSelected = selectedEntityId === entity.id;
@@ -1067,7 +1181,7 @@ const StoryGraphCanvas = memo(function StoryGraphCanvas({
                     onNodePointerDown={handleNodePointerDown}
                     onNodePointerEnter={handleNodePointerEnter}
                     onNodePointerLeave={handleNodePointerLeave}
-                    pos={pos}
+                    positionStore={positionStore}
                     style={style}
                     tabIndex={graphRoving.getTabIndex(nodeItemId)}
                   />

@@ -2,11 +2,12 @@
 
 import { useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
-import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@appica/ui-react/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@appica/ui-react/dialog";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { Textarea } from "@appica/ui-react/textarea";
 import type { WorkspaceFormValues } from "../features/workspace/form";
+import { ScrollableDialogBody } from "./a11y-primitives";
 
 interface SourceDrawerProps {
   draft: WorkspaceFormValues;
@@ -34,7 +35,7 @@ export function SourceDrawer({ draft, mode, onClose, onSave }: SourceDrawerProps
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent closeLabel="关闭" className={source ? "w-full max-w-3xl" : "w-full max-w-md"}>
         <DialogHeader><DialogTitle>{source ? "小说原文" : "改编设定"}</DialogTitle></DialogHeader>
-        <DialogBody className="space-y-4">
+        <ScrollableDialogBody className="space-y-4" label={source ? "小说原文内容" : "改编设定表单"}>
           {source ? (
             <Field invalid={Boolean(sourceError)}>
               <FieldLabel>
@@ -46,7 +47,7 @@ export function SourceDrawer({ draft, mode, onClose, onSave }: SourceDrawerProps
                 ref={sourceRef}
                 required
                 aria-required="true"
-                className="h-[50dvh] resize-none text-sm leading-7"
+                className="min-h-32 h-[50dvh] resize-none text-sm leading-7"
                 placeholder="粘贴小说原文…"
                 onChange={e => {
                   const nextRawText = e.currentTarget.value;
@@ -73,8 +74,8 @@ export function SourceDrawer({ draft, mode, onClose, onSave }: SourceDrawerProps
               <Textarea name="notes" rows={3} placeholder="例如，保留原著对白，减少旁白…" value={values.notesText} onChange={e => setValues({ ...values, notesText: e.currentTarget.value })} />
             </Field>
           </>}
-        </DialogBody>
-        <DialogFooter>
+        </ScrollableDialogBody>
+        <DialogFooter className="shrink-0">
           <Button onClick={onClose} variant="ghost">取消</Button>
           <Button onClick={handleSave}>完成</Button>
         </DialogFooter>

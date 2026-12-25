@@ -1,6 +1,13 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
+import {
+  createCinemaMotionController,
+  isMotionPaused,
+  shouldResetVisualState,
+  stepMotes,
+  type MistMote,
+} from "@/lib/cinema-motion";
 
 interface CinemaWallpaperProps {
   paused?: boolean;
@@ -24,20 +31,11 @@ const HARBOR_LIGHTS: HarborLight[] = [
   { x: 87.1, y: 52.7, size: 0.40, delay: 2.8, duration: 5.9 },
 ];
 
-interface MistMote {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  r: number;
-  alpha: number;
-  phase: number;
-}
-
 export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }: CinemaWallpaperProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const [documentHidden, setDocumentHidden] = useState(false);
 
   useEffect(() => {
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -47,7 +45,16 @@ export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }:
     return () => motionQuery.removeEventListener("change", syncMotion);
   }, []);
 
-  const effectivePaused = paused || prefersReducedMotion;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncVisibility = () => setDocumentHidden(Boolean(document.hidden));
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
+
+  const motionDisabled = shouldResetVisualState({ paused, prefersReducedMotion });
+  const effectivePaused = isMotionPaused({ paused, prefersReducedMotion, documentHidden });
 
   useEffect(() => {
     const root = rootRef.current;
@@ -65,28 +72,23 @@ export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }:
       }
     };
 
-    if (effectivePaused) {
+    if (motionDisabled) {
       resetVisualState();
       return;
     }
 
-    let targetX = 0;
-    let targetY = 0;
-    let currentX = 0;
-    let currentY = 0;
+    const motion = createCinemaMotionController();
     let rafId = 0;
 
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       const nx = (event.clientX / window.innerWidth) * 2 - 1;
       const ny = (event.clientY / window.innerHeight) * 2 - 1;
-      targetX = Math.max(-1, Math.min(1, nx));
-      targetY = Math.max(-1, Math.min(1, ny));
+      motion.setTarget(nx, ny);
     };
 
     const onPointerLeave = () => {
-      targetX = 0;
-      targetY = 0;
+      motion.resetTarget();
     };
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -122,37 +124,34 @@ export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }:
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       initMotes(width, height);
+      motion.invalidateCanvas();
     };
 
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas, { passive: true });
 
-    let lastTime = performance.now();
-
     const tick = (now: number) => {
-      const dt = Math.min(32, now - lastTime) / 16.667;
-      lastTime = now;
+      if (document.hidden) {
+        rafId = 0;
+        motion.pauseClock();
+        return;
+      }
 
-      // Smooth damped pointer parallax
-      currentX += (targetX - currentX) * 0.055 * dt;
-      currentY += (targetY - currentY) * 0.055 * dt;
-      root.style.setProperty("--px", currentX.toFixed(4));
-      root.style.setProperty("--py", currentY.toFixed(4));
+      const frame = motion.step(now);
 
-      // Draw gentle sea-mist spray drifting across the wind
-      if (ctx && width > 0 && height > 0) {
+      if (frame.px !== null) {
+        root.style.setProperty("--px", frame.px);
+      }
+      if (frame.py !== null) {
+        root.style.setProperty("--py", frame.py);
+      }
+
+      // Draw gentle sea-mist spray drifting across the wind at ~30 fps
+      if (frame.shouldDrawCanvas && ctx && width > 0 && height > 0) {
         ctx.clearRect(0, 0, width, height);
+        stepMotes(motes, width, height, now, frame.canvasElapsedMs);
         const t = now * 0.001;
         for (const m of motes) {
-          m.x += m.vx * dt;
-          m.y += (m.vy + Math.sin(t * 0.9 + m.phase) * 0.09) * dt;
-          if (m.x > width + 10) {
-            m.x = -10;
-            m.y = Math.random() * height;
-          }
-          if (m.y < -10) {
-            m.y = height + 10;
-          }
           const shimmer = 0.65 + 0.35 * Math.sin(t * 1.4 + m.phase);
           ctx.fillStyle = `rgba(205, 224, 236, ${(m.alpha * shimmer).toFixed(3)})`;
           ctx.beginPath();
@@ -164,16 +163,43 @@ export const CinemaWallpaper = memo(function CinemaWallpaper({ paused = false }:
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      motion.pauseClock();
+    };
+
+    const startLoop = () => {
+      if (rafId || document.hidden) return;
+      motion.pauseClock();
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (!document.hidden) {
+      startLoop();
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("mouseleave", onPointerLeave);
       window.removeEventListener("resize", resizeCanvas);
+      motion.resetVisuals();
       resetVisualState();
     };
-  }, [effectivePaused]);
+  }, [motionDisabled]);
 
   return (
     <div ref={rootRef} className="cinema-art" data-motion-paused={effectivePaused ? "true" : undefined} aria-hidden="true">

@@ -23,6 +23,15 @@ export interface ConversationTurn {
   sceneIds: string[];
 }
 
+export interface UndoSnapshot {
+  document: ScreenplayDocument | null;
+  original: ScreenplayDocument | null;
+  rawEdit: string | null;
+  draftMeta?: DraftMeta;
+  rawText?: string;
+  turn: number;
+}
+
 export interface Snapshot {
   draft: WorkspaceFormValues;
   document: ScreenplayDocument | null;
@@ -33,7 +42,7 @@ export interface Snapshot {
   reading: boolean;
   conversation: ConversationTurn[];
   revisions: Revision[];
-  undo: { document: ScreenplayDocument | null; original: ScreenplayDocument | null; rawEdit: string | null; draft?: WorkspaceFormValues; turn: number } | null;
+  undo: UndoSnapshot | null;
 }
 
 export type DraftMeta = Omit<WorkspaceFormValues, "rawText">;
@@ -45,6 +54,15 @@ export function toDraftMeta(draft: WorkspaceFormValues): DraftMeta {
     style: draft.style,
     audience: draft.audience,
     notesText: draft.notesText,
+  };
+}
+
+export function restoreDraftFromUndo(draft: WorkspaceFormValues, undo: UndoSnapshot): WorkspaceFormValues {
+  if (undo.draftMeta === undefined && undo.rawText === undefined) return draft;
+  return {
+    ...draft,
+    ...(undo.draftMeta ?? {}),
+    ...(undo.rawText !== undefined ? { rawText: undo.rawText } : {}),
   };
 }
 
@@ -89,7 +107,57 @@ const defaultBackend: WorkspaceStorageBackend = {
   getLocalStorageItem: (key) => (typeof localStorage !== "undefined" ? localStorage.getItem(key) : null),
 };
 
-export async function readWorkspace(backend: WorkspaceStorageBackend = defaultBackend): Promise<Snapshot | null> {
+export interface LoadedWorkspace {
+  snapshot: Snapshot;
+  baseline: Snapshot | null;
+}
+
+type PersistedUndo = UndoSnapshot & { draft?: Partial<WorkspaceFormValues> };
+
+function normalizeUndo(
+  rawUndo: PersistedUndo | null | undefined,
+  currentRawText: string,
+): { undo: UndoSnapshot | null; changed: boolean } {
+  if (rawUndo == null) {
+    return { undo: null, changed: rawUndo === undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(rawUndo, "draft")) {
+    return { undo: rawUndo, changed: false };
+  }
+  const { draft: legacyUndoDraft, ...rest } = rawUndo;
+  if (legacyUndoDraft == null) {
+    return { undo: rest, changed: true };
+  }
+  const draftMeta =
+    rest.draftMeta ??
+    toDraftMeta({
+      ...blankWorkspaceFormValues,
+      title: legacyUndoDraft.title ?? "",
+      author: legacyUndoDraft.author ?? "",
+      style: legacyUndoDraft.style ?? "",
+      audience: legacyUndoDraft.audience ?? "",
+      notesText: legacyUndoDraft.notesText ?? "",
+      rawText: legacyUndoDraft.rawText ?? "",
+    });
+  const rawText =
+    rest.rawText !== undefined
+      ? rest.rawText
+      : typeof legacyUndoDraft.rawText === "string" && legacyUndoDraft.rawText !== currentRawText
+        ? legacyUndoDraft.rawText
+        : undefined;
+  return {
+    undo: {
+      ...rest,
+      draftMeta,
+      ...(rawText !== undefined ? { rawText } : {}),
+    },
+    changed: true,
+  };
+}
+
+export async function readWorkspaceWithBaseline(
+  backend: WorkspaceStorageBackend = defaultBackend,
+): Promise<LoadedWorkspace | null> {
   const values = await backend.getMany(readKeys);
   const draftMeta = values[0] as Partial<DraftMeta> | undefined;
   const rawText = values[1] as string | undefined;
@@ -110,14 +178,46 @@ export async function readWorkspace(backend: WorkspaceStorageBackend = defaultBa
       snapshotKeys.map((key, i) => [key, values[i + 3]]),
     ) as unknown as Snapshot;
     saved.draft = draft;
-    saved.conversation = (saved.conversation ?? []).map(turn => ({
-      ...turn,
-      actions: turn.actions.map(action => typeof action === "string" ? { desc: action, ok: true } : action),
-      ...(turn.state === "running" ? { state: "stopped" as const, reply: "上次任务已中断，已写入的内容仍然保留。" } : {}),
-    }));
-    saved.undo ??= null;
-    saved.revisions ??= [];
-    return saved;
+
+    const rawConversation = saved.conversation as ConversationTurn[] | undefined;
+    let conversationChanged = rawConversation === undefined;
+    const normalizedConversation = (rawConversation ?? []).map((turn) => {
+      const hasStringAction = turn.actions.some((action) => typeof action === "string");
+      const isRunning = turn.state === "running";
+      if (!hasStringAction && !isRunning) return turn;
+      conversationChanged = true;
+      return {
+        ...turn,
+        actions: hasStringAction
+          ? turn.actions.map((action) => (typeof action === "string" ? { desc: action, ok: true } : action))
+          : turn.actions,
+        ...(isRunning ? { state: "stopped" as const, reply: "上次任务已中断，已写入的内容仍然保留。" } : {}),
+      };
+    });
+    saved.conversation = conversationChanged ? normalizedConversation : rawConversation!;
+
+    const rawUndo = saved.undo as PersistedUndo | null | undefined;
+    const { undo: normalizedUndo, changed: undoChanged } = normalizeUndo(rawUndo, draft.rawText);
+    saved.undo = normalizedUndo;
+
+    const rawRevisions = saved.revisions as Revision[] | undefined;
+    const revisionsChanged = rawRevisions === undefined;
+    saved.revisions = rawRevisions ?? [];
+
+    const isCleanSplitDraft = draftMeta != null && typeof rawText === "string" && legacyDraft == null;
+    if (!isCleanSplitDraft) {
+      return { snapshot: saved, baseline: null };
+    }
+    if (!conversationChanged && !undoChanged && !revisionsChanged) {
+      return { snapshot: saved, baseline: saved };
+    }
+    const baseline: Snapshot = {
+      ...saved,
+      ...(conversationChanged ? { conversation: rawConversation as unknown as ConversationTurn[] } : {}),
+      ...(undoChanged ? { undo: rawUndo as unknown as UndoSnapshot | null } : {}),
+      ...(revisionsChanged ? { revisions: rawRevisions as unknown as Revision[] } : {}),
+    };
+    return { snapshot: saved, baseline };
   }
 
   const raw = backend.getLocalStorageItem
@@ -128,10 +228,18 @@ export async function readWorkspace(backend: WorkspaceStorageBackend = defaultBa
   const formats = tomlText || originalToml ? await import("../../lib/formats") : null;
   const doc = tomlText && formats ? formats.tomlToScreenplay(tomlText) : null;
   return {
-    draft: { ...blankWorkspaceFormValues, ...draft, rawText: draft?.rawText ?? "" },
-    document: doc, original: originalToml && formats ? formats.tomlToScreenplay(originalToml) : doc,
-    rawEdit: tomlText || null, chapter: 1, scene: doc?.scenes[0]?.id ?? null, reading: false, conversation: [], undo: null, revisions: [],
+    snapshot: {
+      draft: { ...blankWorkspaceFormValues, ...draft, rawText: draft?.rawText ?? "" },
+      document: doc, original: originalToml && formats ? formats.tomlToScreenplay(originalToml) : doc,
+      rawEdit: tomlText || null, chapter: 1, scene: doc?.scenes[0]?.id ?? null, reading: false, conversation: [], undo: null, revisions: [],
+    },
+    baseline: null,
   };
+}
+
+export async function readWorkspace(backend: WorkspaceStorageBackend = defaultBackend): Promise<Snapshot | null> {
+  const loaded = await readWorkspaceWithBaseline(backend);
+  return loaded?.snapshot ?? null;
 }
 
 export type SaveStatus = "idle" | "saved" | "failed";
@@ -145,6 +253,7 @@ export interface WorkspaceSaverOptions {
 
 export interface WorkspaceSaver {
   hasSaved(): boolean;
+  hydrate(snapshot: Snapshot): void;
   schedule(snapshot: Snapshot, options?: { streaming?: boolean }): void;
   flush(): Promise<void>;
   dispose(): void;
@@ -253,6 +362,14 @@ export function createWorkspaceSaver(options: WorkspaceSaverOptions = {}): Works
   return {
     hasSaved() {
       return lastSaved !== null;
+    },
+    hydrate(snapshot) {
+      disposed = false;
+      clearTimer();
+      pending = null;
+      flushRequested = false;
+      lastSaved = snapshot;
+      notify("saved");
     },
     schedule(snapshot, opts) {
       disposed = false;
